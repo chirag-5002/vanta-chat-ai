@@ -381,17 +381,28 @@ const INTENT_RULES = [
         topic: (c) => (c.isSell ? 'sell' : (c.isBuy ? 'buy' : c.lastTopic)),
         allowMulti: true,
         score: (c) => {
-            if (!c.mentionsMinMax || /\b(ticket|tickets|per\s*day|ban)\b/i.test(c.lower)) return 0;
-            return 13;
+            if (/\b(ticket|tickets|per\s*day|ban)\b/i.test(c.lower)) return 0;
+            if (c.mentionsMinMax) return 13;
+            if (c.mentionedAmount !== null && c.mentionedAmount >= 1000 && !c.mentionsFee && !c.mentionsRate && !c.mentionsCdm) {
+                return 13;
+            }
+            return 0;
         },
         render: (c) => {
-            if (c.isSell && !c.isBuy) {
-                return `Today's minimum limit for selling USDT is **${c.minQty} USDT** (and there is no fixed maximum limit — just enter your amount in the ticket).`;
+            const sideLabel = c.isSell && !c.isBuy
+                ? ' for selling USDT'
+                : (c.isBuy && !c.isSell ? ' for buying USDT' : '');
+            const asksMin = /\b(min|minimum)\b/i.test(c.lower);
+            const asksMax = /\b(max|maximum)\b/i.test(c.lower) || (c.mentionedAmount !== null && c.mentionedAmount >= 1000 && !asksMin);
+            const maxMsg = 'if we can handle it we will claim your ticket, otherwise staff will communicate with you inside the ticket.';
+
+            if (asksMax && !asksMin) {
+                return `There is no fixed maximum limit${sideLabel} — you can enter your amount in the ticket; ${maxMsg}`;
             }
-            if (c.isBuy && !c.isSell) {
-                return `Today's minimum limit for buying USDT is **${c.minQty} USDT** (and there is no fixed maximum limit — just enter your amount in the ticket).`;
+            if (asksMin && !asksMax) {
+                return `Today's minimum limit${sideLabel} is **${c.minQty} USDT**.`;
             }
-            return `Today's minimum limit is **${c.minQty} USDT**, and there is no fixed maximum limit — just enter your amount in the ticket and staff will handle it if possible.`;
+            return `Today's minimum limit${sideLabel} is **${c.minQty} USDT**, and there is no fixed maximum — enter your amount in the ticket; ${maxMsg}`;
         },
     },
 
