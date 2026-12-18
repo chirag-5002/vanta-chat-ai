@@ -66,7 +66,7 @@ const envAllowedChannels = new Set(
 const chatSessions = new Map();
 const userCooldowns = new Map();
 const SESSION_TIMEOUT_MS = 15 * 60 * 1000;
-const USER_COOLDOWN_MS = 2500;
+const USER_COOLDOWN_MS = 1500;
 
 setInterval(() => {
     const now = Date.now();
@@ -209,11 +209,19 @@ client.on('messageCreate', async (message) => {
     const promptText = stripBotMentionsAndPrefix(message.content, message, client);
 
     if (promptText.length === 0) {
-        if (!isMentioned) return;
+        const hasSticker = Boolean(message.stickers && message.stickers.size > 0);
+        if (!isMentioned && !(isInAllowedChannel && hasSticker)) return;
+
         userCooldowns.set(message.author.id, now);
-        await safeReply(message, {
-            content: `Hey <@${message.author.id}>, welcome to Inner Circle Network! How can I help you with buying or selling USDT, fees, KYC, or tickets today?`,
-            allowedMentions: { parse: [], users: [message.author.id], repliedUser: true },
+        const text = isMentioned
+            ? `Hey <@${message.author.id}>, Welcome to Inner Circle Network! How can I assist you with buying or selling USDT, fees, KYC, or tickets today?`
+            : `Hey <@${message.author.id}>, Let me know if you need any assistance with buying or selling USDT or our exchange services.`;
+
+        await message.channel.send({
+            content: text,
+            allowedMentions: { parse: [], users: [message.author.id] },
+        }).catch((err) => {
+            console.error(`[Vanta Send Error] #${message.channel?.name || message.channelId}:`, err.message);
         });
         return;
     }
@@ -244,8 +252,13 @@ client.on('messageCreate', async (message) => {
             lastTopic: session.lastTopic,
         });
 
-        // In open chat channels (without direct @mention or reply), stay silent on random chatter that isn't a real question
-        if (!faqResult.matched && !isMentioned && !isReplyToBot) {
+        // If two members are directly tagging or replying to each other without tagging Vanta,
+        // only jump in if it matches an ICN FAQ question.
+        const talkingToAnotherUser = !isMentioned && !isReplyToBot && (
+            Boolean(referencedMsg) ||
+            (message.mentions?.users?.size > 0)
+        );
+        if (!faqResult.matched && talkingToAnotherUser) {
             return;
         }
 
@@ -282,21 +295,18 @@ client.on('messageCreate', async (message) => {
         }
         session.lastActive = Date.now();
 
-        const safeMentions = { parse: [], users: [message.author.id], repliedUser: true };
+        // Send directly into the channel tagging the user ("Hey @User, ...") without Discord reply-quote clutter
+        const safeMentions = { parse: [], users: [message.author.id] };
 
         if (finalReplyText.length <= 2000) {
-            await safeReply(message, {
+            await message.channel.send({
                 content: finalReplyText,
                 allowedMentions: safeMentions,
             });
         } else {
             const chunks = chunkString(finalReplyText, 1900);
-            for (let i = 0; i < chunks.length; i++) {
-                if (i === 0) {
-                    await safeReply(message, { content: chunks[i], allowedMentions: safeMentions });
-                } else {
-                    await message.channel.send({ content: chunks[i], allowedMentions: safeMentions });
-                }
+            for (const chunk of chunks) {
+                await message.channel.send({ content: chunk, allowedMentions: safeMentions });
             }
         }
     } catch (error) {

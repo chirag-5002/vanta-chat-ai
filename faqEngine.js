@@ -53,6 +53,14 @@ export function generateFaqReply({
     lastTopic = null,
 }) {
     const raw = (promptText || '').trim();
+    if (!raw) {
+        return reply(
+            userId,
+            'Let me know if you need any assistance with buying or selling USDT or our exchange services.',
+            lastTopic,
+            false
+        );
+    }
     const lower = raw.toLowerCase();
     const combinedLower = `${(replyContextText || '').toLowerCase()} ${lower}`.trim();
     const minQty = liveStatus.minQty ?? 50;
@@ -180,13 +188,24 @@ export function generateFaqReply({
     // 15. CDM Details, Banks & Small Amounts (Q7, Q8, Q10)
     if (/\b(cdm|cash\s*deposit)\b/i.test(lower) || (lastTopic === 'cdm' && /\b(bank|sbi|bob|inr|cash|how|kaise|work|50|small)\b/i.test(lower))) {
         if (/\b(sell|selling|payout|bech)\b/i.test(lower)) {
+            if (/\b(min|minimum|max|limit)\b/i.test(lower)) {
+                return reply(
+                    userId,
+                    `We send sell payouts via **UPI** or **IMPS** bank transfer (CDM is only used for buying USDT). Today's minimum limit for selling USDT is **${minQty} USDT**.`,
+                    'sell'
+                );
+            }
             return reply(userId, 'We send sell payouts via **UPI** or **IMPS** bank transfer (CDM is only used for buying USDT).', 'sell');
         }
         if (/\b(bank|sbi|bob|icici|hdfc|axis|union|city|atm)\b/i.test(lower)) {
             return reply(userId, 'We use **SBI** and **BOB (Bank of Baroda)** for CDM (details appear after staff claims your ticket), and you can deposit from any compatible CDM machine.', 'cdm');
         }
         if (/\b(small|50|100|minimum|min)\b/i.test(lower)) {
-            return reply(userId, `Yes, you can choose **CDM** for any buy transaction from today's minimum (**${minQty} USDT**) upwards.`, 'cdm');
+            return reply(
+                userId,
+                `Today's minimum limit for buying USDT via **CDM** is **${minQty} USDT** (CDM is used only for buying USDT).`,
+                'cdm'
+            );
         }
         return reply(userId, 'After staff claims your ticket, you get our official bank details — deposit physical INR cash at a CDM machine and upload the printed receipt photo in your ticket.', 'cdm');
     }
@@ -234,10 +253,27 @@ export function generateFaqReply({
 
     // 20. Min / Max Quantity (Q2, Q16)
     if (/\b(min|minimum|max|maximum|qty|quantity|limit)\b/i.test(lower) && !/\b(ticket|tickets|per\s*day|ban)\b/i.test(lower)) {
-        const topic = /\bsell\b/i.test(lower) ? 'sell' : (/\bbuy\b/i.test(lower) ? 'buy' : lastTopic);
+        const isSell = /\b(sell|selling|bech)\b/i.test(lower);
+        const isBuy = /\b(buy|buying|purchase|kharid)\b/i.test(lower);
+        const topic = isSell ? 'sell' : (isBuy ? 'buy' : lastTopic);
+
+        if (isSell && !isBuy) {
+            return reply(
+                userId,
+                `Today's minimum limit for selling USDT is **${minQty} USDT** (and there is no fixed maximum limit — just enter your amount in the ticket).`,
+                topic
+            );
+        }
+        if (isBuy && !isSell) {
+            return reply(
+                userId,
+                `Today's minimum limit for buying USDT is **${minQty} USDT** (and there is no fixed maximum limit — just enter your amount in the ticket).`,
+                topic
+            );
+        }
         return reply(
             userId,
-            `Today's minimum is **${minQty} USDT**, and there is no fixed maximum limit — just enter your amount in the ticket and staff will handle it if possible.`,
+            `Today's minimum limit is **${minQty} USDT**, and there is no fixed maximum limit — just enter your amount in the ticket and staff will handle it if possible.`,
             topic
         );
     }
@@ -351,15 +387,34 @@ export function generateFaqReply({
         return reply(userId, 'Please open a ticket in #support and our Admins/Staff will help you directly.');
     }
 
-    // 30. Greetings & Thanks (Q54, Q55)
-    if (/^(hi+|hey+|hello+|yo+|gm|gn|namaste|salam|anyone\s*here|koi\s*hai|answer\s*dene)/i.test(lower) || /\b(koi\s*answer|anyone\s*to\s*help|koi\s*help)\b/i.test(lower)) {
-        return reply(userId, 'Welcome to Inner Circle Network! How can I help you with buying or selling USDT, fees, KYC, or tickets today?');
+    // 31. Greetings, Acknowledgments & Thanks (Q54, Q55)
+    if (/^(hi+|hey+|hello+|yo+|gm|gn|namaste|salam|hlo|helo|hola|wassup|what'?s\s*up|anyone\s*here|koi\s*hai|answer\s*dene|kya\s*haal)/i.test(lower) || /\b(koi\s*answer|anyone\s*to\s*help|koi\s*help)\b/i.test(lower)) {
+        return reply(userId, 'Welcome to Inner Circle Network! How can I assist you with buying or selling USDT today?');
     }
 
-    if (/^(thanks|thank\s*you|thx|ty|shukriya|ok\s*thank|okay\s*thank)/i.test(lower)) {
-        return reply(userId, "You're welcome! Let me know anytime if you need help again.");
+    if (/^(thanks|thank\s*you|thx|ty|shukriya|ok\s*thank|okay\s*thank|thankyou)(\s+(bro|bhai|sir|mate|vanta|bot|admin|very\s*much|so\s*much|a\s*lot))?[.!]*$/i.test(lower)) {
+        return reply(userId, "You're welcome! Feel free to ask if you have any further questions.");
     }
 
-    // 31. Safe Unknown Fallback
-    return reply(userId, "I'm not sure about that — please open a ticket in #support so our staff can help you.", null, false);
+    if (/^(ok+|okay+|kk+|alright|got\s*it|understood|noted|cool|nice|fine|done|sure|haan+|ji+|theek|thik|sahi|hmm+|hm+|oh+|achha|accha|thik\s*hai|theek\s*hai)(\s+(bro|bhai|sir|mate|thanks|thx|ty|hai|h))?[.!]*$/i.test(lower)) {
+        return reply(userId, 'Feel free to ask if you have any further questions.');
+    }
+
+    // 32. Emoji-only / Non-alphanumeric casual chat
+    if (!/[a-z0-9]/i.test(raw)) {
+        return reply(
+            userId,
+            'Let me know if you need any assistance with buying or selling USDT or our exchange services.',
+            lastTopic,
+            false
+        );
+    }
+
+    // 33. Unmatched Question vs General Statement Fallback
+    const looksLikeQuestion = /\?/.test(raw) || /\b(what|how|why|when|where|which|who|can\s+i|could|would|should|is\s+there|are\s+there|do\s+you|does|kya|kaise|kab|kahan|kitna|kitni|kaun|btao|batao)\b/i.test(lower);
+    if (looksLikeQuestion) {
+        return reply(userId, "I don't have exact details on that — please open a ticket in #support so our staff can help you.", null, false);
+    }
+
+    return reply(userId, 'Let me know if you need any help with buying or selling USDT, live rates, fees, or KYC!', null, false);
 }
