@@ -235,11 +235,24 @@ const INTENT_RULES = [
         render: () => 'Staff matches your QR code screenshot with the wallet address you typed to prevent typos and keep your funds safe.',
     },
     {
+        id: 'ask_deposit_address',
+        group: 'sell',
+        topic: 'sell',
+        allowMulti: false,
+        score: (c) => {
+            if (/\b(address|addr)\b/i.test(c.lower) && /\b(your|yr|ur|our|icn|trc|trc20|bep|bep20|deposit|wallet|tell|give|send)\b/i.test(c.lower) && !/\b(my|personal|broker|exchange|binance|wrong|mistake)\b/i.test(c.lower)) {
+                return 18;
+            }
+            return 0;
+        },
+        render: () => 'For your security, our deposit address is never shared in public chat — open a ticket in #looking-to-sell and once staff claims it, the deposit address (with a Copy button) will be posted inside your ticket.',
+    },
+    {
         id: 'deposit_copy',
         group: 'sell',
         topic: 'sell',
         allowMulti: true,
-        score: (c) => (/\b(copy|deposit\s*address|where\s*to\s*send|wallet\s*address\s*for\s*sell)\b/i.test(c.lower) ? 15 : 0),
+        score: (c) => (/\b(copy|deposit\s*address|where\s*to\s*send|wallet\s*address\s*for\s*sell)\b/i.test(c.lower) ? 16 : 0),
         render: () => 'Once staff claims your sell ticket, the bot posts our deposit address with a **Copy Deposit Address** button for easy copying.',
     },
     {
@@ -318,7 +331,7 @@ const INTENT_RULES = [
         group: 'network',
         topic: null,
         allowMulti: true,
-        score: (c) => (/\b(network|networks|trc20|bep20|trc|bep|chain)\b/i.test(c.lower) && !c.mentionsFee ? 13 : 0),
+        score: (c) => (/\b(network|networks|trc20|bep20|trc|bep|chain)\b/i.test(c.lower) && !c.mentionsFee && !/\b(address|addr|deposit)\b/i.test(c.lower) ? 13 : 0),
         render: () => 'We only support **BEP20** and **TRC20** networks for USDT.',
     },
 
