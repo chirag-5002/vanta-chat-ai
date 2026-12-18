@@ -1,75 +1,81 @@
-import { Client, GatewayIntentBits, ActivityType } from 'discord.js';
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { Client, GatewayIntentBits, ActivityType, PermissionFlagsBits } from 'discord.js';
 import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
+import { handleModerationCommand, isBotAddressedForMod } from './moderation.js';
+import {
+    getLiveServerStatusData,
+    getLiveServerStatusBlock,
+    getGuildAllowedChannels,
+    setGuildAllowedChannel,
+} from './liveStatus.js';
+import { generateFaqReply } from './faqEngine.js';
 
 // Load environment variables
 dotenv.config();
 
 const DISCORD_TOKEN = process.env.DISCORD_TOKEN;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-const SYSTEM_INSTRUCTION_FILE = process.env.SYSTEM_INSTRUCTION_FILE || './systemInstruction.txt';
+const ENABLE_GEMINI = String(process.env.ENABLE_GEMINI || '').toLowerCase() === 'true';
+const SYSTEM_INSTRUCTION_FILE = process.env.SYSTEM_INSTRUCTION_FILE || './systemInstruction.md';
 
 if (!DISCORD_TOKEN) {
     console.error('CRITICAL ERROR: DISCORD_TOKEN is not defined in the environment variables.');
     process.exit(1);
 }
 
-if (!GEMINI_API_KEY) {
-    console.error('CRITICAL ERROR: GEMINI_API_KEY is not defined in the environment variables.');
-    process.exit(1);
-}
-
-// Read system instructions
-let systemInstruction = '';
-try {
-    const resolvedPath = path.resolve(SYSTEM_INSTRUCTION_FILE);
-    if (fs.existsSync(resolvedPath)) {
-        systemInstruction = fs.readFileSync(resolvedPath, 'utf8');
-        console.log(`Loaded system instructions from ${resolvedPath} (${systemInstruction.length} chars)`);
-    } else {
-        console.warn(`WARNING: System instruction file not found at ${resolvedPath}. Bot will run without custom FAQs.`);
+// Load optional Gemini fallback ONLY if explicitly enabled and key is set
+let geminiModel = null;
+if (ENABLE_GEMINI && GEMINI_API_KEY) {
+    try {
+        const { GoogleGenerativeAI } = await import('@google/generative-ai');
+        let resolvedPath = path.resolve(SYSTEM_INSTRUCTION_FILE);
+        if (!fs.existsSync(resolvedPath) && fs.existsSync(path.resolve('./systemInstruction.md'))) {
+            resolvedPath = path.resolve('./systemInstruction.md');
+        }
+        const systemInstruction = fs.existsSync(resolvedPath) ? fs.readFileSync(resolvedPath, 'utf8') : '';
+        const genAI = new GoogleGenerativeAI(GEMINI_API_KEY);
+        geminiModel = genAI.getGenerativeModel({
+            model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+            systemInstruction,
+        });
+        console.log('Optional Gemini fallback enabled.');
+    } catch (err) {
+        console.warn('Optional Gemini fallback unavailable, continuing in Zero-API-Key FAQ mode:', err.message);
     }
-} catch (err) {
-    console.error('Error reading system instruction file:', err);
-}
-
-// Parse allowed channels
-const allowedChannels = process.env.ALLOWED_CHANNELS
-    ? process.env.ALLOWED_CHANNELS.split(',').map(id => id.trim()).filter(id => id.length > 0)
-    : [];
-
-if (allowedChannels.length > 0) {
-    console.log(`Allowed channels configured: ${allowedChannels.join(', ')}`);
 } else {
-    console.log('No allowed channels configured. Bot will ONLY respond when directly mentioned.');
+    console.log('Running in Zero-API-Key Local FAQ Mode (100% free, no external AI key required).');
 }
 
-// Initialize Gemini AI
-const genAI = new GoogleGenerativeAI(GEMINI_API_KEY);
-const model = genAI.getGenerativeModel({
-    model: process.env.GEMINI_MODEL || 'gemini-3.5-flash',
-    systemInstruction: systemInstruction,
-});
+// Parse static ALLOWED_CHANNELS from env (merged with dynamic per-guild DB channels)
+const envAllowedChannels = new Set(
+    (process.env.ALLOWED_CHANNELS || '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0)
+);
 
-// Cache for storing chat history sessions in-memory
-// Key: channelId or threadId, Value: { history: Array, lastActive: number }
+// Per-user, per-channel topic session cache so concurrent users never mix contexts
+// Key: `${channelId}:${userId}`, Value: { lastTopic: string|null, history: Array, lastActive: number }
 const chatSessions = new Map();
-const SESSION_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes session expiry
+const userCooldowns = new Map();
+const SESSION_TIMEOUT_MS = 15 * 60 * 1000;
+const USER_COOLDOWN_MS = 2500;
 
-// Periodic cleanup of inactive chat sessions to prevent memory leaks
 setInterval(() => {
     const now = Date.now();
     for (const [key, session] of chatSessions.entries()) {
         if (now - session.lastActive > SESSION_TIMEOUT_MS) {
             chatSessions.delete(key);
-            console.log(`Cleaned up expired chat session for channel/thread: ${key}`);
         }
     }
-}, 5 * 60 * 1000); // Run cleanup every 5 minutes
+    for (const [userId, ts] of userCooldowns.entries()) {
+        if (now - ts > USER_COOLDOWN_MS * 10) {
+            userCooldowns.delete(userId);
+        }
+    }
+}, 5 * 60 * 1000);
 
-// Initialize Discord Client
 const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
@@ -80,109 +86,223 @@ const client = new Client({
 
 client.once('ready', () => {
     console.log(`=== Bot is Online as ${client.user.tag} ===`);
-    client.user.setActivity('chat | Mention me for help!', { type: ActivityType.Watching });
+    client.user.setActivity('ICN chat | Mention me for help!', { type: ActivityType.Watching });
 });
 
+function isPrivateTicketChannel(channelName = '') {
+    const lower = channelName.toLowerCase();
+    return lower.startsWith('ticket-') ||
+        lower.startsWith('buy-') ||
+        lower.startsWith('sell-') ||
+        lower.startsWith('kyc-') ||
+        lower.startsWith('support-');
+}
+
+function isChannelAdmin(message) {
+    if (!message.guild || !message.member) return false;
+    if (message.guild.ownerId === message.author.id) return true;
+    const adminIds = (process.env.ADMIN_USER_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (adminIds.includes(message.author.id)) return true;
+    return Boolean(
+        message.member.permissions?.has?.(PermissionFlagsBits.Administrator) ||
+        message.member.permissions?.has?.(PermissionFlagsBits.ManageGuild)
+    );
+}
+
+async function handleChannelConfigCommand(message) {
+    if (!isBotAddressedForMod(message, client)) return false;
+
+    const botMentionRegex = new RegExp(`<@!?${client.user.id}>`, 'g');
+    const rawName = (client.user.username || 'vanta').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const cleaned = message.content
+        .replace(botMentionRegex, '')
+        .trim()
+        .replace(new RegExp(`^(?:vanta|${rawName})[,:\\s]+`, 'i'), '')
+        .trim()
+        .toLowerCase();
+
+    const isEnable = /^(enable|add|on)(\s+here|\s+channel)?$/i.test(cleaned);
+    const isDisable = /^(disable|remove|off)(\s+here|\s+channel)?$/i.test(cleaned);
+    const isList = /^(channels|list\s*channels)$/i.test(cleaned);
+
+    if (!isEnable && !isDisable && !isList) return false;
+
+    if (!isChannelAdmin(message)) {
+        await message.reply({
+            content: `❌ <@${message.author.id}>, only Admins (` + '`Manage Server`' + `) can change auto-reply channels.`,
+            allowedMentions: { parse: [], repliedUser: true },
+        }).catch(() => null);
+        return true;
+    }
+
+    if (isEnable) {
+        const { channels, persisted } = await setGuildAllowedChannel(message.guild.id, message.channel.id, true);
+        await message.reply({
+            content: `✅ Auto-reply enabled in <#${message.channel.id}>! (${channels.length} channel(s) active${persisted ? ', saved in DB' : ', in-memory only — set DATABASE_URL to persist across restarts'})`,
+            allowedMentions: { parse: [], repliedUser: true },
+        }).catch(() => null);
+        return true;
+    }
+
+    if (isDisable) {
+        const { channels } = await setGuildAllowedChannel(message.guild.id, message.channel.id, false);
+        await message.reply({
+            content: `🛑 Auto-reply disabled in <#${message.channel.id}>. (${channels.length} channel(s) remaining)`,
+            allowedMentions: { parse: [], repliedUser: true },
+        }).catch(() => null);
+        return true;
+    }
+
+    const dbChannels = await getGuildAllowedChannels(message.guild.id);
+    const allIds = Array.from(new Set([...envAllowedChannels, ...dbChannels]));
+    const formatted = allIds.length > 0 ? allIds.map((id) => `<#${id}>`).join(', ') : 'None (mention `@Vanta` to chat)';
+    await message.reply({
+        content: `📋 **Active Auto-Reply Channels:** ${formatted}`,
+        allowedMentions: { parse: [], repliedUser: true },
+    }).catch(() => null);
+    return true;
+}
+
 client.on('messageCreate', async (message) => {
-    // Ignore bot messages to prevent infinite loops
-    if (message.author.bot) return;
+    if (message.author.bot || message.system) return;
 
-    // Check if the bot was mentioned
-    const isMentioned = message.mentions.has(client.user.id);
-    // Check if message is in one of the allowed Q&A channels
-    const isInAllowedChannel = allowedChannels.includes(message.channel.id);
+    // 1. Admin channel toggle commands ("@Vanta enable here" / "disable here" / "channels")
+    if (await handleChannelConfigCommand(message)) {
+        return;
+    }
 
-    // Only respond if mentioned OR in a designated auto-response channel
-    if (!isMentioned && !isInAllowedChannel) return;
+    // 2. Admin/Mod natural-language moderation ("Vanta ban @user", "Vanta timeout @user 2h", etc.)
+    if (await handleModerationCommand(message, client)) {
+        return;
+    }
+
+    const isMentioned = message.mentions.has(client.user.id, { ignoreEveryone: true, ignoreRoles: true });
+
+    let referencedMsg = null;
+    let isReplyToBot = false;
+    if (message.reference?.messageId) {
+        referencedMsg = await message.fetchReference().catch(() => null);
+        isReplyToBot = referencedMsg?.author?.id === client.user.id;
+    }
+
+    const guildChannels = message.guild ? await getGuildAllowedChannels(message.guild.id) : [];
+    const isInAllowedChannel = envAllowedChannels.has(message.channel.id) || guildChannels.includes(message.channel.id);
+
+    // Never interrupt private ticket channels unless explicitly mentioned or replied to
+    if (isPrivateTicketChannel(message.channel?.name) && !isMentioned && !isReplyToBot) {
+        return;
+    }
+
+    if (!isMentioned && !isReplyToBot && !isInAllowedChannel) {
+        return;
+    }
+
+    // Anti-spam per-user cooldown
+    const now = Date.now();
+    const lastUsed = userCooldowns.get(message.author.id) || 0;
+    if (now - lastUsed < USER_COOLDOWN_MS) {
+        return;
+    }
+
+    const botMentionRegex = new RegExp(`<@!?${client.user.id}>`, 'g');
+    const promptText = message.content.replace(botMentionRegex, '').trim();
+
+    if (promptText.length === 0) {
+        if (!isMentioned) return;
+        userCooldowns.set(message.author.id, now);
+        await message.reply({
+            content: `Hey <@${message.author.id}>, welcome to Inner Circle Network! How can I help you with buying or selling USDT, fees, KYC, or tickets today?`,
+            allowedMentions: { parse: [], users: [message.author.id], repliedUser: true },
+        }).catch(() => null);
+        return;
+    }
 
     try {
-        // Trigger Discord typing status so users know the bot is generating an answer
-        await message.channel.sendTyping();
-
-        // Extract and clean the prompt (remove bot mention if any)
-        let promptText = message.content;
-        const botMentionRegex = new RegExp(`<@!?${client.user.id}>`, 'g');
-        promptText = promptText.replace(botMentionRegex, '').trim();
-
-        // If the message was just a mention with no question, reply with a helper
-        if (promptText.length === 0) {
-            await message.reply(`Hey <@${message.author.id}>, I am Vanta, the AI Assistant for Inner Circle Network (ICN). How can I help you today? Ask me about trading, tickets, or server rules!`);
-            return;
-        }
-
-        // Format the prompt with user identity so Gemini can prepend "Hey <@userId>," as instructed
-        const prompt = `[User: ${message.author.username} (ID: ${message.author.id})]: ${promptText}`;
-
-        // Get or initialize chat session for this channel/thread
-        const sessionId = message.channel.id;
+        const sessionId = `${message.channel.id}:${message.author.id}`;
         let session = chatSessions.get(sessionId);
-        const now = Date.now();
-
         if (!session || (now - session.lastActive > SESSION_TIMEOUT_MS)) {
-            session = {
-                history: [],
-                lastActive: now
-            };
+            session = { lastTopic: null, history: [], lastActive: now };
             chatSessions.set(sessionId, session);
-            console.log(`Initialized new chat session for channel/thread: ${sessionId}`);
         } else {
             session.lastActive = now;
         }
 
-        // Start Gemini chat session with existing history
-        const chat = model.startChat({
-            history: session.history,
-            generationConfig: {
-                maxOutputTokens: 800,
-                temperature: 0.7,
-            }
+        const liveStatus = await getLiveServerStatusData(message.guild).catch(() => ({
+            minQty: 50,
+            buyModeKey: 'gateway',
+            buyModeLabel: 'Online Payment + CDM',
+            buyPrice: null,
+            sellPrice: null,
+        }));
+
+        const faqResult = generateFaqReply({
+            userId: message.author.id,
+            promptText,
+            replyContextText: referencedMsg?.content || '',
+            liveStatus,
+            lastTopic: session.lastTopic,
         });
 
-        // Send message to Gemini and await response
-        const result = await chat.sendMessage(prompt);
-        const responseText = result.response.text().trim();
-
-        // Save updated history
-        session.history = await chat.getHistory();
-        session.lastActive = Date.now();
-
-        // If response is empty or invalid
-        if (!responseText) {
-            await message.reply("I'm sorry, I couldn't formulate a response. Please try again.");
+        // In open chat channels (without direct @mention or reply), stay silent on random chatter that isn't a real question
+        if (!faqResult.matched && !isMentioned && !isReplyToBot) {
             return;
         }
 
-        // Split response into chunks if it exceeds Discord's 2000 character limit
-        if (responseText.length <= 2000) {
-            await message.reply({
-                content: responseText,
-                allowedMentions: { repliedUser: true }
-            });
-        } else {
-            const chunks = chunkString(responseText, 1900);
-            for (let i = 0; i < chunks.length; i++) {
-                if (i === 0) {
-                    await message.reply({
-                        content: chunks[i],
-                        allowedMentions: { repliedUser: true }
-                    });
-                } else {
-                    await message.channel.send(chunks[i]);
+        userCooldowns.set(message.author.id, now);
+        let finalReplyText = faqResult.text;
+
+        // Optional Gemini fallback ONLY when local FAQ didn't match AND ENABLE_GEMINI=true with a valid key
+        if (!faqResult.matched && geminiModel) {
+            try {
+                await message.channel.sendTyping();
+                const liveBlock = message.guild ? await getLiveServerStatusBlock(message.guild).catch(() => '') : '';
+                const replyContext = referencedMsg?.content
+                    ? `[Replying to ${referencedMsg.author.username}: "${referencedMsg.content.slice(0, 300)}"]\n`
+                    : '';
+                const prompt = `${liveBlock ? `${liveBlock}\n` : ''}${replyContext}[User: ${message.author.username} (ID: ${message.author.id})]: ${promptText}`;
+
+                const chat = geminiModel.startChat({
+                    history: session.history,
+                    generationConfig: { maxOutputTokens: 300, temperature: 0.15 },
+                });
+                const result = await chat.sendMessage(prompt);
+                const aiText = result.response.text().trim();
+                if (aiText) {
+                    finalReplyText = aiText;
+                    session.history = await chat.getHistory();
                 }
+            } catch (aiErr) {
+                console.warn('Optional Gemini fallback skipped:', aiErr.message);
             }
         }
 
-    } catch (error) {
-        console.error('Error handling message through Gemini AI:', error);
-        try {
-            await message.reply("⚠️ Sorry, I encountered an error while processing your request. Please try again later or open a support ticket.");
-        } catch (discordErr) {
-            console.error('Could not send error reply to Discord:', discordErr);
+        if (faqResult.nextTopic) {
+            session.lastTopic = faqResult.nextTopic;
         }
+        session.lastActive = Date.now();
+
+        const safeMentions = { parse: [], users: [message.author.id], repliedUser: true };
+
+        if (finalReplyText.length <= 2000) {
+            await message.reply({
+                content: finalReplyText,
+                allowedMentions: safeMentions,
+            });
+        } else {
+            const chunks = chunkString(finalReplyText, 1900);
+            for (let i = 0; i < chunks.length; i++) {
+                if (i === 0) {
+                    await message.reply({ content: chunks[i], allowedMentions: safeMentions });
+                } else {
+                    await message.channel.send({ content: chunks[i], allowedMentions: safeMentions });
+                }
+            }
+        }
+    } catch (error) {
+        console.error('Error handling chat message:', error);
     }
 });
 
-// Helper function to split text into chunks
 function chunkString(str, size) {
     const numChunks = Math.ceil(str.length / size);
     const chunks = new Array(numChunks);
@@ -192,5 +312,4 @@ function chunkString(str, size) {
     return chunks;
 }
 
-// Start the client
 client.login(DISCORD_TOKEN);

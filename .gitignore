@@ -8,3 +8,7 @@ node_modules/
 # Logs
 logs/
 *.log
+
+# Local review docs & OS files (not needed on GitHub)
+ICN_FAQ_REVIEW.md
+.DS_Store
