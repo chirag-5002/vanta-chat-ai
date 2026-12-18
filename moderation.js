@@ -287,62 +287,62 @@ export async function handleModerationCommand(message, client) {
 
     // Authorization check (must be Server Owner, Admin, Mod, or whitelisted)
     if (!checkModeratorAuthority(message.member, message.guild, action)) {
-        await message.reply({
+        await safeReply(message, {
             content: `❌ <@${message.author.id}>, you do not have permission to use **${action}** commands.`,
             allowedMentions: { parse: [], repliedUser: true },
-        }).catch(() => null);
+        });
         return true;
     }
 
     if (!targetUserId) {
-        await message.reply({
+        await safeReply(message, {
             content: `⚠️ <@${message.author.id}>, please \`@mention\` the target user, provide their User ID, or reply to their message (e.g., \`@${client.user.username} timeout @user 2h spam\`).`,
             allowedMentions: { parse: [], repliedUser: true },
-        }).catch(() => null);
+        });
         return true;
     }
 
     if (targetUserId === message.author.id) {
-        await message.reply({
+        await safeReply(message, {
             content: `❌ <@${message.author.id}>, you cannot **${action}** yourself.`,
             allowedMentions: { parse: [], repliedUser: true },
-        }).catch(() => null);
+        });
         return true;
     }
 
     if (targetUserId === message.guild.ownerId) {
-        await message.reply({
+        await safeReply(message, {
             content: `❌ Cannot **${action}** the Server Owner.`,
             allowedMentions: { parse: [], repliedUser: true },
-        }).catch(() => null);
+        });
         return true;
     }
 
     if (action === 'timeout' && (durationMs < 1000 || durationMs > MAX_TIMEOUT_MS)) {
-        await message.reply({
+        await safeReply(message, {
             content: `❌ Timeout duration must be between **1 second** and **28 days** (Discord limit).`,
             allowedMentions: { parse: [], repliedUser: true },
-        }).catch(() => null);
+        });
         return true;
     }
 
     const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null);
     const reqPerm = getRequiredBotPermission(action);
     if (!botMember || !botMember.permissions.has(reqPerm.flag)) {
-        await message.reply({
+        await safeReply(message, {
             content: `❌ I do not have the **${reqPerm.label}** permission in this server to run **${action}**.`,
             allowedMentions: { parse: [], repliedUser: true },
-        }).catch(() => null);
+        });
         return true;
     }
 
     const targetMember = await message.guild.members.fetch(targetUserId).catch(() => null);
 
     if (action !== 'ban' && action !== 'unban' && !targetMember) {
-        await message.reply({
+        await safeReply(message, {
             content: `❌ User \`${targetUserId}\` is not currently in this server.`,
             allowedMentions: { parse: [], repliedUser: true },
-        }).catch(() => null);
+        });
         return true;
     }
 
@@ -352,10 +352,10 @@ export async function handleModerationCommand(message, client) {
             const modPos = message.member?.roles?.highest?.position ?? 0;
             const targetPos = targetMember.roles?.highest?.position ?? 0;
             if (modPos <= targetPos) {
-                await message.reply({
+                await safeReply(message, {
                     content: `❌ You cannot **${action}** **${targetMember.user.tag}** because their highest role is equal to or above yours.`,
                     allowedMentions: { parse: [], repliedUser: true },
-                }).catch(() => null);
+                });
                 return true;
             }
         }
@@ -363,10 +363,10 @@ export async function handleModerationCommand(message, client) {
         const botPos = botMember.roles?.highest?.position ?? 0;
         const targetPos = targetMember.roles?.highest?.position ?? 0;
         if (botPos <= targetPos) {
-            await message.reply({
+            await safeReply(message, {
                 content: `❌ I cannot **${action}** **${targetMember.user.tag}** — please move my bot role above **${targetMember.roles.highest.name}** in **Server Settings → Roles**.`,
                 allowedMentions: { parse: [], repliedUser: true },
-            }).catch(() => null);
+            });
             return true;
         }
     }
@@ -429,17 +429,64 @@ export async function handleModerationCommand(message, client) {
             .setFooter({ text: 'ICN Moderation • Instant Staff Action' })
             .setTimestamp();
 
-        await message.reply({
+        await safeReply(message, {
             content: summaryLine,
             embeds: [embed],
             allowedMentions: { parse: [], repliedUser: true },
         });
     } catch (err) {
-        await message.reply({
+        await safeReply(message, {
             content: `❌ Failed to execute **${action}**: ${err.message}`,
             allowedMentions: { parse: [], repliedUser: true },
-        }).catch(() => null);
+        });
     }
 
     return true;
+}
+
+/**
+ * Safely reply to a Discord message, falling back to channel.send when Discord
+ * blocks message replies (e.g. missing Read Message History permission).
+ */
+export async function safeReply(message, payload) {
+    try {
+        return await message.reply(payload);
+    } catch (err) {
+        const msg = String(err?.message || '');
+        const lower = msg.toLowerCase();
+        const shouldFallback = Boolean(message?.channel?.send) && (
+            lower.includes('read message history') ||
+            lower.includes('cannot reply') ||
+            err?.code === 50013 ||
+            err?.code === 50001 ||
+            err?.code === 50035 ||
+            err?.code === 10008
+        );
+
+        if (shouldFallback) {
+            try {
+                const fallbackPayload = typeof payload === 'string'
+                    ? { content: payload }
+                    : { ...payload };
+
+                if (fallbackPayload.allowedMentions) {
+                    const { repliedUser, ...restMentions } = fallbackPayload.allowedMentions;
+                    fallbackPayload.allowedMentions = restMentions;
+                }
+                delete fallbackPayload.reply;
+                delete fallbackPayload.failIfNotExists;
+
+                return await message.channel.send(fallbackPayload);
+            } catch (fallbackErr) {
+                console.error(
+                    `[Vanta Reply Error] #${message.channel?.name || message.channelId} (fallback send failed):`,
+                    fallbackErr.message
+                );
+                return null;
+            }
+        }
+
+        console.error(`[Vanta Reply Error] #${message.channel?.name || message.channelId}:`, msg);
+        return null;
+    }
 }

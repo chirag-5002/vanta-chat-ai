@@ -1,4 +1,4 @@
-import { Client, GatewayIntentBits, ActivityType, PermissionFlagsBits } from 'discord.js';
+import { Client, GatewayIntentBits, ActivityType, PermissionFlagsBits, Events } from 'discord.js';
 import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
@@ -6,6 +6,7 @@ import {
     handleModerationCommand,
     isBotAddressedForMod,
     isBotDirectlyMentioned,
+    safeReply,
     stripBotMentionsAndPrefix,
 } from './moderation.js';
 import {
@@ -89,7 +90,7 @@ const client = new Client({
     ],
 });
 
-client.once('ready', () => {
+client.once(Events.ClientReady, () => {
     console.log(`=== Bot is Online as ${client.user.tag} ===`);
     client.user.setActivity('ICN chat | Mention me for help!', { type: ActivityType.Watching });
 });
@@ -112,15 +113,6 @@ function isChannelAdmin(message) {
         message.member.permissions?.has?.(PermissionFlagsBits.Administrator) ||
         message.member.permissions?.has?.(PermissionFlagsBits.ManageGuild)
     );
-}
-
-async function safeReply(message, payload) {
-    try {
-        return await message.reply(payload);
-    } catch (err) {
-        console.error(`[Vanta Reply Error] #${message.channel?.name || message.channelId}:`, err.message);
-        return null;
-    }
 }
 
 async function handleChannelConfigCommand(message) {
@@ -293,7 +285,7 @@ client.on('messageCreate', async (message) => {
         const safeMentions = { parse: [], users: [message.author.id], repliedUser: true };
 
         if (finalReplyText.length <= 2000) {
-            await message.reply({
+            await safeReply(message, {
                 content: finalReplyText,
                 allowedMentions: safeMentions,
             });
@@ -301,7 +293,7 @@ client.on('messageCreate', async (message) => {
             const chunks = chunkString(finalReplyText, 1900);
             for (let i = 0; i < chunks.length; i++) {
                 if (i === 0) {
-                    await message.reply({ content: chunks[i], allowedMentions: safeMentions });
+                    await safeReply(message, { content: chunks[i], allowedMentions: safeMentions });
                 } else {
                     await message.channel.send({ content: chunks[i], allowedMentions: safeMentions });
                 }
