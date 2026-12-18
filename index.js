@@ -2,7 +2,12 @@ import { Client, GatewayIntentBits, ActivityType, PermissionFlagsBits } from 'di
 import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
-import { handleModerationCommand, isBotAddressedForMod } from './moderation.js';
+import {
+    handleModerationCommand,
+    isBotAddressedForMod,
+    isBotDirectlyMentioned,
+    stripBotMentionsAndPrefix,
+} from './moderation.js';
 import {
     getLiveServerStatusData,
     getLiveServerStatusBlock,
@@ -109,17 +114,19 @@ function isChannelAdmin(message) {
     );
 }
 
+async function safeReply(message, payload) {
+    try {
+        return await message.reply(payload);
+    } catch (err) {
+        console.error(`[Vanta Reply Error] #${message.channel?.name || message.channelId}:`, err.message);
+        return null;
+    }
+}
+
 async function handleChannelConfigCommand(message) {
     if (!isBotAddressedForMod(message, client)) return false;
 
-    const botMentionRegex = new RegExp(`<@!?${client.user.id}>`, 'g');
-    const rawName = (client.user.username || 'vanta').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const cleaned = message.content
-        .replace(botMentionRegex, '')
-        .trim()
-        .replace(new RegExp(`^(?:vanta|${rawName})[,:\\s]+`, 'i'), '')
-        .trim()
-        .toLowerCase();
+    const cleaned = stripBotMentionsAndPrefix(message.content, message, client).toLowerCase();
 
     const isEnable = /^(enable|add|on)(\s+here|\s+channel)?$/i.test(cleaned);
     const isDisable = /^(disable|remove|off)(\s+here|\s+channel)?$/i.test(cleaned);
@@ -128,43 +135,48 @@ async function handleChannelConfigCommand(message) {
     if (!isEnable && !isDisable && !isList) return false;
 
     if (!isChannelAdmin(message)) {
-        await message.reply({
+        await safeReply(message, {
             content: `❌ <@${message.author.id}>, only Admins (` + '`Manage Server`' + `) can change auto-reply channels.`,
             allowedMentions: { parse: [], repliedUser: true },
-        }).catch(() => null);
+        });
         return true;
     }
 
     if (isEnable) {
         const { channels, persisted } = await setGuildAllowedChannel(message.guild.id, message.channel.id, true);
-        await message.reply({
+        await safeReply(message, {
             content: `✅ Auto-reply enabled in <#${message.channel.id}>! (${channels.length} channel(s) active${persisted ? ', saved in DB' : ', in-memory only — set DATABASE_URL to persist across restarts'})`,
             allowedMentions: { parse: [], repliedUser: true },
-        }).catch(() => null);
+        });
         return true;
     }
 
     if (isDisable) {
         const { channels } = await setGuildAllowedChannel(message.guild.id, message.channel.id, false);
-        await message.reply({
+        await safeReply(message, {
             content: `🛑 Auto-reply disabled in <#${message.channel.id}>. (${channels.length} channel(s) remaining)`,
             allowedMentions: { parse: [], repliedUser: true },
-        }).catch(() => null);
+        });
         return true;
     }
 
     const dbChannels = await getGuildAllowedChannels(message.guild.id);
     const allIds = Array.from(new Set([...envAllowedChannels, ...dbChannels]));
     const formatted = allIds.length > 0 ? allIds.map((id) => `<#${id}>`).join(', ') : 'None (mention `@Vanta` to chat)';
-    await message.reply({
+    await safeReply(message, {
         content: `📋 **Active Auto-Reply Channels:** ${formatted}`,
         allowedMentions: { parse: [], repliedUser: true },
-    }).catch(() => null);
+    });
     return true;
 }
 
 client.on('messageCreate', async (message) => {
     if (message.author.bot || message.system) return;
+
+    const isMentioned = isBotDirectlyMentioned(message, client);
+    if (isMentioned && !message.content) {
+        console.warn(`[Vanta] Empty message.content in #${message.channel?.name} from ${message.author.tag} — check Message Content Intent in Discord Developer Portal!`);
+    }
 
     // 1. Admin channel toggle commands ("@Vanta enable here" / "disable here" / "channels")
     if (await handleChannelConfigCommand(message)) {
@@ -175,8 +187,6 @@ client.on('messageCreate', async (message) => {
     if (await handleModerationCommand(message, client)) {
         return;
     }
-
-    const isMentioned = message.mentions.has(client.user.id, { ignoreEveryone: true, ignoreRoles: true });
 
     let referencedMsg = null;
     let isReplyToBot = false;
@@ -204,16 +214,15 @@ client.on('messageCreate', async (message) => {
         return;
     }
 
-    const botMentionRegex = new RegExp(`<@!?${client.user.id}>`, 'g');
-    const promptText = message.content.replace(botMentionRegex, '').trim();
+    const promptText = stripBotMentionsAndPrefix(message.content, message, client);
 
     if (promptText.length === 0) {
         if (!isMentioned) return;
         userCooldowns.set(message.author.id, now);
-        await message.reply({
+        await safeReply(message, {
             content: `Hey <@${message.author.id}>, welcome to Inner Circle Network! How can I help you with buying or selling USDT, fees, KYC, or tickets today?`,
             allowedMentions: { parse: [], users: [message.author.id], repliedUser: true },
-        }).catch(() => null);
+        });
         return;
     }
 

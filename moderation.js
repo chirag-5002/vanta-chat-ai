@@ -119,9 +119,46 @@ function isLikelyQuestion(cleanText) {
         /\b(rule|rules|policy|kya hota|kitne din)\b/i.test(lower);
 }
 
+export function getBotRoleIds(message, client) {
+    if (!message?.guild || !client?.user) return [];
+    const botUsername = (client.user.username || 'vanta').toLowerCase();
+    const me = message.guild.members?.me;
+    return Array.from(message.mentions?.roles?.values?.() || [])
+        .filter((role) =>
+            (role.managed && me?.roles?.cache?.has?.(role.id)) ||
+            role.name?.toLowerCase() === botUsername ||
+            role.name?.toLowerCase() === 'vanta'
+        )
+        .map((role) => role.id);
+}
+
+export function isBotDirectlyMentioned(message, client) {
+    if (!message || !client?.user) return false;
+    if (message.mentions?.has?.(client.user.id, { ignoreEveryone: true, ignoreRoles: true })) {
+        return true;
+    }
+    return getBotRoleIds(message, client).length > 0;
+}
+
+export function stripBotMentionsAndPrefix(content, message, client) {
+    const botId = client.user.id;
+    const rawName = (client.user.username || 'vanta').trim();
+    const escapedName = rawName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    let cleaned = String(content || '').replace(new RegExp(`<@!?${botId}>`, 'g'), '');
+
+    for (const roleId of getBotRoleIds(message, client)) {
+        cleaned = cleaned.replace(new RegExp(`<@&${roleId}>`, 'g'), '');
+    }
+
+    return cleaned
+        .trim()
+        .replace(new RegExp(`^(?:vanta|${escapedName})[,:\\s]+`, 'i'), '')
+        .trim();
+}
+
 export function isBotAddressedForMod(message, client) {
     if (!message?.guild || !client?.user) return false;
-    if (message.mentions?.has?.(client.user.id, { ignoreEveryone: true, ignoreRoles: true })) {
+    if (isBotDirectlyMentioned(message, client)) {
         return true;
     }
     const rawName = (client.user.username || 'vanta').trim();
@@ -135,15 +172,7 @@ export function isBotAddressedForMod(message, client) {
  */
 export async function parseModerationRequest(message, client) {
     const botId = client.user.id;
-    const rawName = (client.user.username || 'vanta').trim();
-    const escapedName = rawName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const botMentionRegex = new RegExp(`<@!?${botId}>`, 'g');
-    const namePrefixRegex = new RegExp(`^(?:vanta|${escapedName})[,:\\s]+`, 'i');
-    const withoutBotMention = message.content
-        .replace(botMentionRegex, '')
-        .trim()
-        .replace(namePrefixRegex, '')
-        .trim();
+    const withoutBotMention = stripBotMentionsAndPrefix(message.content, message, client);
 
     const action = detectModerationAction(withoutBotMention);
     if (!action) {
