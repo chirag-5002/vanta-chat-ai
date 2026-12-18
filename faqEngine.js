@@ -79,7 +79,10 @@ export function generateFaqReply({
     }
 
     // 2. Website tiers / gap amount / site workflow hiding (Q4, Q5, Q6)
-    if (/\b(tier|tiers|variant|variants|50-70|100-150|160-200|201-300|80\s*(usdt|usd|\$)|155\s*(usdt|usd|\$))\b/i.test(lower)) {
+    if (
+        /\b(tier|tiers|variant|variants|50-70|100-150|160-200|201-300)\b/i.test(lower) ||
+        (!/\bcdm\b/i.test(lower) && /\b(80|155)\s*(usdt|usd|\$)\b/i.test(lower))
+    ) {
         return reply(userId, 'For details like this, please open a ticket in #support and our staff will guide you directly.');
     }
 
@@ -191,7 +194,10 @@ export function generateFaqReply({
     }
 
     // 15. CDM Details, Banks & Small Amounts (Q7, Q8, Q10)
-    if (/\b(cdm|cash\s*deposit)\b/i.test(lower) || (lastTopic === 'cdm' && /\b(bank|sbi|bob|inr|cash|how|kaise|work|50|small)\b/i.test(lower))) {
+    if (
+        (!/\b(fee|fees|charge|charges|price|prices|rate|rates|kitne\s*ka|bhav)\b/i.test(lower)) &&
+        (/\b(cdm|cash\s*deposit)\b/i.test(lower) || (lastTopic === 'cdm' && /\b(bank|sbi|bob|inr|cash|how|kaise|work|50|small)\b/i.test(lower)))
+    ) {
         if (/\b(sell|selling|payout|bech)\b/i.test(lower)) {
             if (/\b(min|minimum|max|limit)\b/i.test(lower)) {
                 return reply(
@@ -215,7 +221,28 @@ export function generateFaqReply({
         return reply(userId, 'After staff claims your ticket, you get our official bank details — deposit physical INR cash at a CDM machine and upload the printed receipt photo in your ticket.', 'cdm');
     }
 
-    // 16. Live Rates / Price (Q25)
+    // 16. KYC Verification (Q32 - Q37) - checked before generic rate/price so "kyc for better rates how to do kyc" routes here
+    const isPureKycFeeQuestion = /\b(fee|fees|charge|charges)\b/i.test(lower) && !/\b(how|kaise|apply|process|step|steps|document|documents|aadhaar|aadhar|pan|passport|selfie|reject|rejected|time|approve|safe|private|benefit|benefits)\b/i.test(lower);
+    if (!isPureKycFeeQuestion && /\b(kyc|verify|verification|aadhaar|aadhar|pan|passport|selfie|document|documents)\b/i.test(lower)) {
+        if (/\b(reject|rejected|fail|failed|again|reapply|dubara)\b/i.test(lower)) {
+            return reply(userId, 'KYC is usually rejected for blurry photos, cropped IDs, or missing the ID selfie — yes, you can apply again in #kyc-verification.', 'kyc');
+        }
+        if (/\b(how|kaise|process|step|steps|apply|karna|kare|document|documents|aadhaar|aadhar|pan|passport|selfie)\b/i.test(lower)) {
+            return reply(userId, 'Go to #kyc-verification, open a KYC ticket, upload your ID card (front & back — Aadhaar, PAN, or Passport) plus a selfie holding your ID, and click Submit.', 'kyc');
+        }
+        if (/\b(time|long|kitna|approve|approval|wait)\b/i.test(lower)) {
+            return reply(userId, 'There is no fixed time — our staff checks KYC tickets as soon as possible.', 'kyc');
+        }
+        if (/\b(safe|private|privacy|leak|secure)\b/i.test(lower)) {
+            return reply(userId, 'Yes, your KYC ticket is completely private (only you and staff can see it) and used strictly for verification.', 'kyc');
+        }
+        if (/\b(benefit|benefits|fayda|why|advantage|better)\b/i.test(lower)) {
+            return reply(userId, 'KYC gives you lower fees on both buying and selling (₹100 sell fee instead of ₹250, and lower buy fees). To apply, open a KYC ticket in #kyc-verification.', 'kyc');
+        }
+        return reply(userId, 'No, KYC is optional — you can do a transaction right away using **without KYC**, or apply in #kyc-verification for lower fees.', 'kyc');
+    }
+
+    // 17. Live Rates / Price (Q25)
     if (/\b(price|prices|rate|rates|kitne\s*ka|kya\s*chal|bhav)\b/i.test(lower)) {
         const buyStr = liveStatus.buyPrice ? `Buy: **₹${liveStatus.buyPrice}**` : null;
         const sellStr = liveStatus.sellPrice ? `Sell: **₹${liveStatus.sellPrice}**` : null;
@@ -226,26 +253,39 @@ export function generateFaqReply({
         return reply(userId, liveRateText, topic);
     }
 
-    // 17. Supported Networks (Q26) & TRC20 Fee Reason (Q28)
-    if (/\b(network|networks|trc20|bep20|trc|bep|chain)\b/i.test(lower)) {
+    // 18. Supported Networks (Q26) & TRC20 Fee Reason (Q28)
+    if (/\b(network|networks|trc20|bep20|trc|bep|chain)\b/i.test(lower) && !/\b(fee|fees|charge|charges)\b/i.test(lower)) {
         if (/\b(why|extra|2\$|\$2|cost|difference|zyada|mehanga)\b/i.test(lower)) {
             return reply(userId, 'TRON (TRC20) has higher network gas fees, so a $2 charge applies on TRC20 buys while BEP20 has no extra fee.');
         }
         return reply(userId, 'We only support **BEP20** and **TRC20** networks for USDT.');
     }
 
-    // 18. Buying via UPI? (Q3)
-    if (/\bupi\b/i.test(lower) && /\b(buy|buying|purchase|kharid|lena)\b/i.test(combinedLower)) {
+    // 19. Buying via UPI / Which UPI ID to pay (Q3)
+    const isSellIntent = /\b(sell|selling|bech|payout|receive)\b/i.test(lower);
+    const hasBuyOrPayWord = /\b(buy|buying|purchase|kharid|lena|pay)\b/i.test(lower);
+    const isAskingForPayUpi = /\bupi\b/i.test(lower) && !isSellIntent && (
+        hasBuyOrPayWord ||
+        (lastTopic !== 'sell' && /\b(which|konsa|kaunsa|kaha|where|give|tell|id|send|transfer)\b/i.test(combinedLower))
+    );
+    if (isAskingForPayUpi && !/\b(fee|fees|charge|charges)\b/i.test(lower)) {
+        const askingWhichId = /\b(which|konsa|kaunsa|upi\s*id|give|send|tell|where|id)\b/i.test(lower) && /\b(pay|send|transfer|upi\s*id)\b/i.test(lower);
         if (buyModeKey === 'upi') {
-            return reply(userId, 'Yes, today you can buy USDT via **UPI** or **CDM**.', 'buy');
+            if (askingWhichId) {
+                return reply(userId, 'For your security, official UPI details are only shared inside your private ticket in #looking-to-buy after a staff member claims it.', 'buy');
+            }
+            return reply(userId, 'Yes, today you can buy USDT via **UPI** or **CDM** in #looking-to-buy.', 'buy');
+        }
+        if (askingWhichId) {
+            return reply(userId, 'Direct UPI is off right now — today you can buy USDT via **Online Payment** and **CDM**. Open a ticket in #looking-to-buy and staff will share the official payment process once claimed.', 'buy');
         }
         return reply(userId, 'Direct UPI is off right now — today you can buy USDT via **Online Payment** and **CDM**.', 'buy');
     }
 
-    // 19. Fees (Q11, Q20, Q21)
+    // 20. Fees (Q11, Q20, Q21)
     if (/\b(fee|fees|charge|charges|tax|kat|katega|deduct)\b/i.test(lower)) {
         const isSell = /\b(sell|selling|bech)\b/i.test(combinedLower) || lastTopic === 'sell';
-        const isBuy = /\b(buy|buying|kharid)\b/i.test(combinedLower) || lastTopic === 'buy';
+        const isBuy = /\b(buy|buying|kharid|cdm)\b/i.test(combinedLower) || lastTopic === 'buy';
 
         if (isSell && !isBuy) {
             return reply(userId, 'Sell fee is a flat **₹100** with KYC or **₹250** without KYC (even on big amounts like 2000 USDT).', 'sell');
@@ -256,7 +296,7 @@ export function generateFaqReply({
         return reply(userId, 'Sell fee is flat **₹100** (KYC) / **₹250** (Non-KYC). Buy fee starts at **$2** (BEP20) or **$4** (TRC20) — check #looking-to-buy for full slabs.');
     }
 
-    // 20. Min / Max Quantity (Q2, Q16)
+    // 21. Min / Max Quantity (Q2, Q16)
     if (/\b(min|minimum|max|maximum|qty|quantity|limit)\b/i.test(lower) && !/\b(ticket|tickets|per\s*day|ban)\b/i.test(lower)) {
         const isSell = /\b(sell|selling|bech)\b/i.test(lower);
         const isBuy = /\b(buy|buying|purchase|kharid)\b/i.test(lower);
@@ -283,28 +323,8 @@ export function generateFaqReply({
         );
     }
 
-    // 21. KYC Verification (Q32 - Q37)
-    if (/\b(kyc|verify|verification|aadhaar|aadhar|pan|passport|selfie|document|documents)\b/i.test(lower)) {
-        if (/\b(reject|rejected|fail|failed|again|reapply|dubara)\b/i.test(lower)) {
-            return reply(userId, 'KYC is usually rejected for blurry photos, cropped IDs, or missing the ID selfie — yes, you can apply again in #kyc-verification.', 'kyc');
-        }
-        if (/\b(how|kaise|process|step|steps|document|documents|aadhaar|aadhar|pan|passport|selfie)\b/i.test(lower)) {
-            return reply(userId, 'Go to #kyc-verification, open a KYC ticket, upload your ID card (front & back — Aadhaar, PAN, or Passport) plus a selfie holding your ID, and click Submit.', 'kyc');
-        }
-        if (/\b(time|long|kitna|approve|approval|wait)\b/i.test(lower)) {
-            return reply(userId, 'There is no fixed time — our staff checks KYC tickets as soon as possible.', 'kyc');
-        }
-        if (/\b(safe|private|privacy|leak|secure)\b/i.test(lower)) {
-            return reply(userId, 'Yes, your KYC ticket is completely private (only you and staff can see it) and used strictly for verification.', 'kyc');
-        }
-        if (/\b(benefit|benefits|fayda|why|advantage)\b/i.test(lower)) {
-            return reply(userId, 'KYC gives you lower fees on both buying and selling (₹100 sell fee instead of ₹250, and lower buy fees).', 'kyc');
-        }
-        return reply(userId, 'No, KYC is optional — you can do a transaction right away using **without KYC**, or do KYC once for lower fees.', 'kyc');
-    }
-
-    // 22. Timings & Night Hours (Q38)
-    if (/\b(timing|timings|hours|open|close|night|raat|bje|baje|pm|am|24\/7|time\s*table)\b/i.test(lower)) {
+    // 22. Timings & Night Hours (Q38) - carefully avoid bare "am", "open ticket", "close ticket"
+    if (/\b(timing|timings|working\s*hours|hours|night|raat|\d+\s*(am|pm|bje|baje)|24\/7|time\s*table|(open|close)\s*(time|timing|timings)|when\s*(are\s*(you|u)|do\s*(you|u)|is\s*(it|server))\s*(open|close|closed))\b/i.test(lower)) {
         return reply(userId, 'We are open **9:00 AM to 11:00 PM IST** daily (so 10 PM works fine). New tickets pause between **11:00 PM and 9:00 AM IST**.');
     }
 
@@ -335,7 +355,7 @@ export function generateFaqReply({
 
     // 25. Sell Details / Banks / Methods / How to Sell (Q15, Q17, Q18, Q19)
     if (/\b(sell|selling|bech|payout)\b/i.test(lower) || (lastTopic === 'sell' && /\b(details|mobile|phone|number|bank|upi|imps|sbi|icici|hdfc|union|account)\b/i.test(lower))) {
-        if (/\b(details|mobile|phone|number|kya\s*chahiye|need)\b/i.test(lower)) {
+        if (/\b(details|mobile|phone|number|kya\s*chahiye|need|which\s*upi|upi\s*id|give|share|dena)\b/i.test(lower)) {
             return reply(userId, 'Just share your **UPI ID** (for UPI) or **Bank Account Number, IFSC, and Name** (for IMPS) — no phone number is needed.', 'sell');
         }
         if (/\b(bank|union|sbi|icici|hdfc|axis|bob|kotak|all\s*bank)\b/i.test(lower)) {
@@ -368,7 +388,7 @@ export function generateFaqReply({
 
     // 29. Server Overview, Bot Intro & Rules
     if (
-        /\b(what\s*(is|'s)\s*(this\s*server|the\s*server|icn|inner\s*circle)|about\s*(this\s*server|icn)|explain\s*(this\s*)?server|purpose\s*of\s*(this\s*)?server|how\s*does\s*(this\s*)?server\s*work|what\s*happens\s*in\s*(this\s*)?server|what\s*do\s*(you|u)\s*(guys\s*)?do\s*here|(ye|yeh)\s*server\s*kya|server\s*kis\s*(baare|liye))\b/i.test(lower)
+        /\b((this|the)\s*server\s*(is\s*)?(about|regarding|for|related|kyu|kya)|what\s*(is|'s|kind\s*of|type\s*of)\s*(this\s*server|the\s*server|server|icn|inner\s*circle)|about\s*(this\s*server|icn)|explain\s*(this\s*)?server|purpose\s*of\s*(this\s*)?server|how\s*does\s*(this\s*)?server\s*work|what\s*happens\s*in\s*(this\s*)?server|what\s*do\s*(you|u)\s*(guys\s*)?do\s*here|(ye|yeh)\s*server\s*kya|server\s*(kis\s*(baare|liye)|info|details|regarding|about))\b/i.test(lower)
     ) {
         return reply(
             userId,
