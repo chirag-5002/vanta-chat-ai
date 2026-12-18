@@ -92,7 +92,7 @@ export function generateFaqReply({
     }
 
     // 5. Off-Topic / Non-ICN ChatGPT queries (Q56)
-    const hasIcnKeyword = /\b(usdt|buy|sell|cdm|upi|imps|online|kyc|trc20|bep20|fee|fees|rate|price|ticket|ban|timeout|support|vouch|certificate|wallet|bank|network|icn|transaction|min|max|limit)\b/i.test(lower);
+    const hasIcnKeyword = /\b(usdt|buy|sell|cdm|upi|imps|online|kyc|trc20|bep20|fee|fees|rate|price|ticket|ban|timeout|support|vouch|certificate|wallet|bank|network|icn|server|vanta|rules|transaction|min|max|limit)\b/i.test(lower);
     if (
         !hasIcnKeyword &&
         /\b(python|javascript|java|c\+\+|html|css|write\s*code|homework|essay|joke|weather|cricket|ipl|movie|song|poem|recipe|prime\s*minister|president|predict|prediction)\b/i.test(lower)
@@ -325,7 +325,28 @@ export function generateFaqReply({
         return reply(userId, 'Yes, every transaction happens directly with ICN inside private, claim-gated tickets with logged proofs, vouches, and certificates — no outside third party is involved.');
     }
 
-    // 29. General Support / Contact Staff (Q51)
+    // 29. Server Overview, Bot Intro & Rules
+    if (
+        /\b(what\s*(is|'s)\s*(this\s*server|the\s*server|icn|inner\s*circle)|about\s*(this\s*server|icn)|explain\s*(this\s*)?server|purpose\s*of\s*(this\s*)?server|how\s*does\s*(this\s*)?server\s*work|what\s*happens\s*in\s*(this\s*)?server|what\s*do\s*(you|u)\s*(guys\s*)?do\s*here|(ye|yeh)\s*server\s*kya|server\s*kis\s*(baare|liye))\b/i.test(lower)
+    ) {
+        return reply(
+            userId,
+            'Inner Circle Network (ICN) is a private USDT P2P exchange server where you can safely buy and sell USDT directly with staff inside private tickets (#looking-to-buy and #looking-to-sell).'
+        );
+    }
+
+    if (/\b(who\s*(are|r)\s*(you|u)|what\s*(is|'s)\s*vanta|what\s*can\s*(you|u|vanta)\s*do|introduce\s*yourself)\b/i.test(lower)) {
+        return reply(
+            userId,
+            "I'm Vanta, the official Inner Circle Network (ICN) assistant! Ask me about buying or selling USDT, rates, fees, KYC, networks, or rules."
+        );
+    }
+
+    if (/\b(p2p\s*rules?|server\s*rules?|what\s*are\s*(the\s*)?rules|where\s*(are|r)\s*(the\s*)?rules|rules\s*kahan)\b/i.test(lower)) {
+        return reply(userId, 'Check #p2p-rules and #rules for all official server and P2P transaction rules.');
+    }
+
+    // 30. General Support / Contact Staff (Q51)
     if (/\b(support|contact|staff|admin\s*help|talk\s*to\s*admin|help|doubt|issue|problem)\b/i.test(lower)) {
         return reply(userId, 'Please open a ticket in #support and our Admins/Staff will help you directly.');
     }

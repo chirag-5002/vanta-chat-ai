@@ -38,7 +38,8 @@ async function readTempValue(key) {
         if (!rows || rows.length === 0) return null;
         const rawVal = rows[0].value;
         return typeof rawVal === 'string' ? JSON.parse(rawVal) : rawVal;
-    } catch {
+    } catch (err) {
+        console.warn('[Vanta DB Read Error]', key, err.message);
         return null;
     }
 }
@@ -55,7 +56,8 @@ async function writeTempValue(key, value) {
             [key, JSON.stringify(value)]
         );
         return true;
-    } catch {
+    } catch (err) {
+        console.warn('[Vanta DB Write Error]', key, err.message);
         return false;
     }
 }
