@@ -4,12 +4,12 @@
  * using live DB/channel values without risking hallucinations or internal leaks.
  */
 
-function reply(userId, text, nextTopic = null, matched = true) {
-    return {
-        text: `Hey <@${userId}>, ${text}`,
-        nextTopic,
-        matched,
-    };
+function formatChannelLinks(text, channelMentions = {}) {
+    if (!text || !channelMentions) return text;
+    return text.replace(
+        /#(looking-to-buy|looking-to-sell|usdt-price|kyc-verification|report-a-user|completed-transactions|transaction-snaps|feedback-comment|gws-vouches|transactions-certificate|p2p-rules|support|rules)\b/g,
+        (full, slug) => channelMentions[slug] || full
+    );
 }
 
 function detectUnsupportedNetwork(lower) {
@@ -65,6 +65,11 @@ export function generateFaqReply({
     const combinedLower = `${(replyContextText || '').toLowerCase()} ${lower}`.trim();
     const minQty = liveStatus.minQty ?? 50;
     const buyModeKey = liveStatus.buyModeKey === 'upi' ? 'upi' : 'gateway';
+    const reply = (_uid, text, nextTopic = null, matched = true) => ({
+        text: `Hey <@${userId}>, ${formatChannelLinks(text, liveStatus.channelMentions || {})}`,
+        nextTopic,
+        matched,
+    });
 
     // 1. Strict Privacy / Anti-Leak / Prompt-Injection Guard (Q53)
     if (
@@ -248,7 +253,7 @@ export function generateFaqReply({
         if (isBuy && !isSell) {
             return reply(userId, 'Buy fees: with KYC $2 ($50-$499) or 0.5% ($500+); without KYC $2 ($50-$100), $3 ($101-$500), $5 ($501-$1200), 0.5% ($1201+). TRC20 adds +$2; BEP20 has no extra fee.', 'buy');
         }
-        return reply(userId, 'Sell fee is flat **₹100** (KYC) / **₹250** (Non-KYC). Buy fee starts at **$2** (BEP20) or **$4** (TRC20) — check `#looking-to-buy` for full slabs.');
+        return reply(userId, 'Sell fee is flat **₹100** (KYC) / **₹250** (Non-KYC). Buy fee starts at **$2** (BEP20) or **$4** (TRC20) — check #looking-to-buy for full slabs.');
     }
 
     // 20. Min / Max Quantity (Q2, Q16)

@@ -113,24 +113,82 @@ export function extractPricesFromEmbed(embed) {
     return { buyPrice, sellPrice };
 }
 
+const CHANNEL_LOOKUP_ALIASES = {
+    'support': ['support'],
+    'looking-to-buy': ['looking-to-buy', 'buy-sell'],
+    'looking-to-sell': ['looking-to-sell', 'buy-sell'],
+    'report-a-user': ['report-a-user'],
+    'usdt-price': ['usdt-price'],
+    'kyc-verification': ['kyc-verification', 'verify-yourself'],
+    'completed-transactions': ['completed-transactions'],
+    'transaction-snaps': ['transaction-snaps'],
+    'feedback-comment': ['feedback-comment'],
+    'gws-vouches': ['gws-vouches', 'vouches'],
+    'transactions-certificate': ['transactions-certificate', 'transaction-certificate'],
+    'p2p-rules': ['p2p-rules'],
+    'rules': ['rules'],
+};
+
+function normalizeChannelName(name = '') {
+    return String(name)
+        .toLowerCase()
+        .replace(/^[^a-z0-9]+/, '')
+        .replace(/^[・\s-]+/, '')
+        .trim();
+}
+
+export function resolveGuildChannelMentions(channelsCollection, overrides = {}) {
+    const result = {};
+    if (!channelsCollection) return result;
+
+    const textChannels = [];
+    for (const ch of channelsCollection.values()) {
+        if (ch && ch.id && (ch.isTextBased?.() || ch.type === 0 || ch.type === 5)) {
+            textChannels.push({ id: ch.id, clean: normalizeChannelName(ch.name) });
+        }
+    }
+
+    for (const [key, aliases] of Object.entries(CHANNEL_LOOKUP_ALIASES)) {
+        if (overrides[key]) {
+            result[key] = `<#${overrides[key]}>`;
+            continue;
+        }
+
+        let matched = null;
+        for (const alias of aliases) {
+            matched =
+                textChannels.find((c) => c.clean === alias) ||
+                textChannels.find((c) => c.clean.startsWith(alias) && !/\b(log|logs|archive)\b/i.test(c.clean)) ||
+                textChannels.find((c) => c.clean.includes(alias) && !/\b(log|logs|archive)\b/i.test(c.clean));
+            if (matched) break;
+        }
+
+        if (matched) {
+            result[key] = `<#${matched.id}>`;
+        }
+    }
+
+    return result;
+}
+
 async function readLatestPriceFromChannel(guild, priceChannelId = null) {
-    if (!guild?.channels) return { buyPrice: null, sellPrice: null };
+    if (!guild?.channels) return { buyPrice: null, sellPrice: null, channels: null };
 
     try {
         const channels = guild.channels.cache.size > 0
             ? guild.channels.cache
             : await guild.channels.fetch().catch(() => null);
-        if (!channels) return { buyPrice: null, sellPrice: null };
+        if (!channels) return { buyPrice: null, sellPrice: null, channels: null };
 
         const priceChannel = (priceChannelId ? channels.get(priceChannelId) : null) ||
             channels.find((c) => c && c.isTextBased?.() && (
                 c.name.toLowerCase().includes('usdt-price') || c.name.toLowerCase() === 'price'
             ));
 
-        if (!priceChannel) return { buyPrice: null, sellPrice: null };
+        if (!priceChannel) return { buyPrice: null, sellPrice: null, channels };
 
         const messages = await priceChannel.messages.fetch({ limit: 10 }).catch(() => null);
-        if (!messages) return { buyPrice: null, sellPrice: null };
+        if (!messages) return { buyPrice: null, sellPrice: null, channels };
 
         for (const msg of messages.values()) {
             if (!msg.author?.bot || !msg.embeds?.length) continue;
@@ -138,16 +196,17 @@ async function readLatestPriceFromChannel(guild, priceChannelId = null) {
                 if (emb.title && emb.title.toLowerCase().includes('price')) {
                     const parsed = extractPricesFromEmbed(emb);
                     if (parsed.buyPrice || parsed.sellPrice) {
-                        return parsed;
+                        return { ...parsed, channels };
                     }
                 }
             }
         }
+        return { buyPrice: null, sellPrice: null, channels };
     } catch {
         // Ignore channel read failures
     }
 
-    return { buyPrice: null, sellPrice: null };
+    return { buyPrice: null, sellPrice: null, channels: null };
 }
 
 function getNightSessionInfo() {
@@ -192,6 +251,9 @@ export async function getLiveServerStatusData(guild) {
 
     const dbConfig = await readP2PConfigFromDb(guild.id);
     const channelPrices = await readLatestPriceFromChannel(guild, dbConfig?.priceChannelId || null);
+    const channelMentions = resolveGuildChannelMentions(channelPrices.channels || guild.channels?.cache, {
+        'usdt-price': dbConfig?.priceChannelId || null,
+    });
 
     const minQty = dbConfig?.minTradeAmount !== undefined ? dbConfig.minTradeAmount : 50;
     const buyModeKey = dbConfig?.buyPaymentMode === 'upi' ? 'upi' : 'gateway';
@@ -226,6 +288,7 @@ export async function getLiveServerStatusData(guild) {
         buyDisabled: Boolean(dbConfig?.buyDisabled),
         sellDisabled: Boolean(dbConfig?.sellDisabled),
         serviceStatus,
+        channelMentions,
     };
 
     statusCache.set(guild.id, { data, timestamp: Date.now() });
