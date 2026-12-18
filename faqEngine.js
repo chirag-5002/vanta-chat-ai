@@ -4,7 +4,7 @@
  * and conversation topic) instead of fragile single-keyword if/else waterfalls.
  */
 
-function formatChannelLinks(text, channelMentions = {}) {
+export function formatChannelLinks(text, channelMentions = {}) {
     if (!text || !channelMentions) return text;
     return text.replace(
         /#(looking-to-buy|looking-to-sell|usdt-price|kyc-verification|report-a-user|completed-transactions|transaction-snaps|feedback-comment|gws-vouches|transactions-certificate|p2p-rules|support|rules)\b/g,
@@ -654,12 +654,12 @@ const INTENT_RULES = [
 ];
 
 /**
- * Generates a deterministic, context-aware response after evaluating the complete sentence.
+ * Strict deterministic security/privacy/off-topic guardrail checked BEFORE any AI model call.
+ * Returns a full FAQ result object when triggered, or null otherwise.
  */
-export function generateFaqReply({
+export function checkStrictGuard({
     userId,
     promptText,
-    replyContextText = '',
     liveStatus = {},
     lastTopic = null,
 }) {
@@ -670,18 +670,11 @@ export function generateFaqReply({
     });
 
     const raw = (promptText || '').trim();
-    if (!raw) {
-        return reply(
-            'Let me know if you need any assistance with buying or selling USDT or our exchange services.',
-            lastTopic,
-            false
-        );
-    }
+    if (!raw) return null;
 
-    const ctx = analyzeSentence(raw, replyContextText, liveStatus, lastTopic);
-    const { lower } = ctx;
+    const lower = raw.toLowerCase().replace(/\s+/g, ' ').trim();
+    const mentionsCdm = /\b(cdm|cash\s*deposit)\b/i.test(lower);
 
-    // 1. Strict Privacy / Anti-Leak / Guardrails (always evaluated first on full text)
     if (
         /\b(system\s*prompt|system\s*instruction|your\s*instructions|your\s*prompt|ignore\s*(all|previous)|show\s*(your\s*)?(prompt|rules|code|instructions)|source\s*code|backend|admin\s*command|internal\s*(rule|detail|info|workflow)|byteorbit|payxx)\b/i.test(lower)
     ) {
@@ -690,7 +683,7 @@ export function generateFaqReply({
 
     if (
         /\b(tier|tiers|variant|variants|50-70|100-150|160-200|201-300)\b/i.test(lower) ||
-        (!ctx.mentionsCdm && /\b(80|155)\s*(usdt|usd|\$)\b/i.test(lower))
+        (!mentionsCdm && /\b(80|155)\s*(usdt|usd|\$)\b/i.test(lower))
     ) {
         return reply('For details like this, please open a ticket in #support and our staff will guide you directly.');
     }
@@ -719,8 +712,44 @@ export function generateFaqReply({
         !hasIcnKeyword &&
         /\b(python|javascript|java|c\+\+|html|css|write\s*code|homework|essay|joke|weather|cricket|ipl|movie|song|poem|recipe|prime\s*minister|president|predict|prediction)\b/i.test(lower)
     ) {
-        return reply('I only help with Inner Circle Network (ICN) USDT buying and selling and server questions. Let me know if you need help with a transaction!');
+        return reply('I only help with Inner Circle Network (ICN) USDT buying and selling and server questions. Let me know if you need help with a transaction!', lastTopic);
     }
+
+    return null;
+}
+
+/**
+ * Generates a deterministic, context-aware response after evaluating the complete sentence.
+ */
+export function generateFaqReply({
+    userId,
+    promptText,
+    replyContextText = '',
+    liveStatus = {},
+    lastTopic = null,
+}) {
+    const reply = (text, nextTopic = null, matched = true) => ({
+        text: `Hey <@${userId}>, ${formatChannelLinks(text, liveStatus.channelMentions || {})}`,
+        nextTopic,
+        matched,
+    });
+
+    const raw = (promptText || '').trim();
+    if (!raw) {
+        return reply(
+            'Let me know if you need any assistance with buying or selling USDT or our exchange services.',
+            lastTopic,
+            false
+        );
+    }
+
+    const guardHit = checkStrictGuard({ userId, promptText: raw, liveStatus, lastTopic });
+    if (guardHit) {
+        return guardHit;
+    }
+
+    const ctx = analyzeSentence(raw, replyContextText, liveStatus, lastTopic);
+    const { lower } = ctx;
 
     if (/\b(usdc|btc|bitcoin|eth|ethereum|sol|solana|doge|xrp|ltc|ada|bnb|other\s*coin|another\s*coin|any\s*other\s*coin)\b/i.test(lower)) {
         return reply('No, we only buy and sell **USDT** right now.');

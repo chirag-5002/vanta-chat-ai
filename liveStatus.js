@@ -295,8 +295,16 @@ export async function getLiveServerStatusData(guild) {
     return data;
 }
 
-export async function getLiveServerStatusBlock(guild) {
-    const d = await getLiveServerStatusData(guild);
+export function formatLiveServerStatusBlock(d) {
+    const channelEntries = Object.entries(d?.channelMentions || {});
+    const channelBlock = channelEntries.length > 0
+        ? [
+            '[CLICKABLE_CHANNELS] (ALWAYS use these exact <#id> tokens when referencing channels, NEVER put them in backticks)',
+            ...channelEntries.map(([slug, token]) => `- #${slug} -> ${token}`),
+            '[/CLICKABLE_CHANNELS]',
+        ].join('\n')
+        : '';
+
     return [
         '[LIVE_SERVER_STATUS]',
         `- Minimum Quantity: ${d.minQty} USDT`,
@@ -305,5 +313,11 @@ export async function getLiveServerStatusBlock(guild) {
         `- Live Sell Price: ${d.sellPrice ? `₹${d.sellPrice}` : 'Check #usdt-price'}`,
         `- Service Status: ${d.serviceStatus}`,
         '[/LIVE_SERVER_STATUS]',
-    ].join('\n');
+        channelBlock,
+    ].filter(Boolean).join('\n');
+}
+
+export async function getLiveServerStatusBlock(guild, preloadedData = null) {
+    const d = preloadedData || await getLiveServerStatusData(guild);
+    return formatLiveServerStatusBlock(d);
 }

@@ -11,16 +11,19 @@ import {
 } from './moderation.js';
 import {
     getLiveServerStatusData,
-    getLiveServerStatusBlock,
+    formatLiveServerStatusBlock,
     getGuildAllowedChannels,
     setGuildAllowedChannel,
 } from './liveStatus.js';
-import { generateFaqReply } from './faqEngine.js';
+import { checkStrictGuard, generateFaqReply } from './faqEngine.js';
+import { DEFAULT_GROQ_MODEL, formatAiResponse, generateGroqReply } from './groqClient.js';
 
 // Load environment variables
 dotenv.config();
 
 const DISCORD_TOKEN = process.env.DISCORD_TOKEN;
+const GROQ_API_KEY = (process.env.GROQ_API_KEY || '').trim();
+const GROQ_MODEL = (process.env.GROQ_MODEL || DEFAULT_GROQ_MODEL).trim();
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const ENABLE_GEMINI = String(process.env.ENABLE_GEMINI || '').toLowerCase() === 'true';
 const SYSTEM_INSTRUCTION_FILE = process.env.SYSTEM_INSTRUCTION_FILE || './systemInstruction.md';
@@ -30,16 +33,17 @@ if (!DISCORD_TOKEN) {
     process.exit(1);
 }
 
+let resolvedInstructionPath = path.resolve(SYSTEM_INSTRUCTION_FILE);
+if (!fs.existsSync(resolvedInstructionPath) && fs.existsSync(path.resolve('./systemInstruction.md'))) {
+    resolvedInstructionPath = path.resolve('./systemInstruction.md');
+}
+const systemInstruction = fs.existsSync(resolvedInstructionPath) ? fs.readFileSync(resolvedInstructionPath, 'utf8') : '';
+
 // Load optional Gemini fallback ONLY if explicitly enabled and key is set
 let geminiModel = null;
 if (ENABLE_GEMINI && GEMINI_API_KEY) {
     try {
         const { GoogleGenerativeAI } = await import('@google/generative-ai');
-        let resolvedPath = path.resolve(SYSTEM_INSTRUCTION_FILE);
-        if (!fs.existsSync(resolvedPath) && fs.existsSync(path.resolve('./systemInstruction.md'))) {
-            resolvedPath = path.resolve('./systemInstruction.md');
-        }
-        const systemInstruction = fs.existsSync(resolvedPath) ? fs.readFileSync(resolvedPath, 'utf8') : '';
         const genAI = new GoogleGenerativeAI(GEMINI_API_KEY);
         geminiModel = genAI.getGenerativeModel({
             model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
@@ -47,10 +51,14 @@ if (ENABLE_GEMINI && GEMINI_API_KEY) {
         });
         console.log('Optional Gemini fallback enabled.');
     } catch (err) {
-        console.warn('Optional Gemini fallback unavailable, continuing in Zero-API-Key FAQ mode:', err.message);
+        console.warn('Optional Gemini fallback unavailable:', err.message);
     }
-} else {
-    console.log('Running in Zero-API-Key Local FAQ Mode (100% free, no external AI key required).');
+}
+
+if (GROQ_API_KEY) {
+    console.log(`Groq AI Mode enabled (${GROQ_MODEL}) with live DB status & strict ICN guardrails.`);
+} else if (!geminiModel) {
+    console.log('Running in Zero-API-Key Local FAQ Mode (set GROQ_API_KEY for full-sentence AI comprehension).');
 }
 
 // Parse static ALLOWED_CHANNELS from env (merged with dynamic per-guild DB channels)
@@ -230,7 +238,7 @@ client.on('messageCreate', async (message) => {
         const sessionId = `${message.channel.id}:${message.author.id}`;
         let session = chatSessions.get(sessionId);
         if (!session || (now - session.lastActive > SESSION_TIMEOUT_MS)) {
-            session = { lastTopic: null, history: [], lastActive: now };
+            session = { lastTopic: null, history: [], groqHistory: [], lastActive: now };
             chatSessions.set(sessionId, session);
         } else {
             session.lastActive = now;
@@ -242,9 +250,17 @@ client.on('messageCreate', async (message) => {
             buyModeLabel: 'Online Payment + CDM',
             buyPrice: null,
             sellPrice: null,
+            channelMentions: {},
         }));
 
-        const faqResult = generateFaqReply({
+        const guardHit = checkStrictGuard({
+            userId: message.author.id,
+            promptText,
+            liveStatus,
+            lastTopic: session.lastTopic,
+        });
+
+        const faqResult = guardHit || generateFaqReply({
             userId: message.author.id,
             promptText,
             replyContextText: referencedMsg?.content || '',
@@ -265,24 +281,52 @@ client.on('messageCreate', async (message) => {
         userCooldowns.set(message.author.id, now);
         let finalReplyText = faqResult.text;
 
-        // Optional Gemini fallback ONLY when local FAQ didn't match AND ENABLE_GEMINI=true with a valid key
-        if (!faqResult.matched && geminiModel) {
-            try {
-                await message.channel.sendTyping();
-                const liveBlock = message.guild ? await getLiveServerStatusBlock(message.guild).catch(() => '') : '';
-                const replyContext = referencedMsg?.content
-                    ? `[Replying to ${referencedMsg.author.username}: "${referencedMsg.content.slice(0, 300)}"]\n`
-                    : '';
-                const prompt = `${liveBlock ? `${liveBlock}\n` : ''}${replyContext}[User: ${message.author.username} (ID: ${message.author.id})]: ${promptText}`;
+        const replyContext = referencedMsg?.content
+            ? `[Replying to ${referencedMsg.author.username}: "${referencedMsg.content.slice(0, 300)}"]\n`
+            : '';
+        const liveBlock = formatLiveServerStatusBlock(liveStatus);
+        const formattedPrompt = `${liveBlock}\n${replyContext}[User: ${message.author.username} (ID: ${message.author.id})]: ${promptText}`;
 
+        // 1. Primary Full-Sentence AI via Groq (if GROQ_API_KEY is set and strict guardrails didn't intercept)
+        let aiHandled = false;
+        if (!guardHit && GROQ_API_KEY) {
+            try {
+                await message.channel.sendTyping().catch(() => null);
+                const groqText = await generateGroqReply({
+                    apiKey: GROQ_API_KEY,
+                    model: GROQ_MODEL,
+                    systemPrompt: systemInstruction,
+                    history: session.groqHistory,
+                    userMessage: formattedPrompt,
+                });
+                if (groqText) {
+                    finalReplyText = formatAiResponse(groqText, message.author.id, liveStatus.channelMentions);
+                    session.groqHistory.push(
+                        { role: 'user', content: `[User: ${message.author.username} (ID: ${message.author.id})]: ${promptText}` },
+                        { role: 'assistant', content: finalReplyText }
+                    );
+                    if (session.groqHistory.length > 8) {
+                        session.groqHistory = session.groqHistory.slice(-8);
+                    }
+                    aiHandled = true;
+                }
+            } catch (groqErr) {
+                console.warn('Groq AI request failed, falling back cleanly:', groqErr.message);
+            }
+        }
+
+        // 2. Optional Gemini fallback ONLY when local FAQ didn't match & Groq didn't handle it
+        if (!aiHandled && !faqResult.matched && geminiModel) {
+            try {
+                await message.channel.sendTyping().catch(() => null);
                 const chat = geminiModel.startChat({
                     history: session.history,
                     generationConfig: { maxOutputTokens: 300, temperature: 0.15 },
                 });
-                const result = await chat.sendMessage(prompt);
+                const result = await chat.sendMessage(formattedPrompt);
                 const aiText = result.response.text().trim();
                 if (aiText) {
-                    finalReplyText = aiText;
+                    finalReplyText = formatAiResponse(aiText, message.author.id, liveStatus.channelMentions);
                     session.history = await chat.getHistory();
                 }
             } catch (aiErr) {
