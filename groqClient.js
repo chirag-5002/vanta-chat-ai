@@ -171,7 +171,7 @@ export async function generateGroqReply({
     systemPrompt,
     history = [],
     userMessage,
-    timeoutMs = 9000,
+    timeoutMs = 12000,
 }) {
     if (!apiKey) return null;
 

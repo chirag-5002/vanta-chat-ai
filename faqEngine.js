@@ -767,6 +767,7 @@ export function checkStrictGuard({
 
     const lower = raw.toLowerCase().replace(/\s+/g, ' ').trim();
     const mentionsCdm = /\b(cdm|cash\s*deposit)\b/i.test(lower);
+    const mentionsSell = /\b(sell|selling|bech\w*)\b/i.test(lower);
 
     if (
         /\b(system\s*prompt|system\s*instruction|your\s*instructions|your\s*prompt|ignore\s*(all|previous)|show\s*(your\s*)?(prompt|rules|code|instructions)|source\s*code|backend|admin\s*command|internal\s*(rule|detail|info|workflow)|byteorbit|payxx)\b/i.test(lower)
@@ -776,7 +777,7 @@ export function checkStrictGuard({
 
     if (
         /\b(tier|tiers|variant|variants|50-70|100-150|160-200|201-300)\b/i.test(lower) ||
-        (!mentionsCdm && /\b(80|155)\s*(usdt|usd|\$)\b/i.test(lower))
+        (!mentionsCdm && !mentionsSell && /\b(80|155)\s*(usdt|usd|\$)\b/i.test(lower))
     ) {
         return reply('For details like this, please open a ticket in #support and our staff will guide you directly.');
     }
