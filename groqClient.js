@@ -61,8 +61,8 @@ export async function generateGroqReply({
             body: JSON.stringify({
                 model,
                 messages,
-                temperature: 0.1,
-                max_tokens: 220,
+                temperature: 0.25,
+                max_tokens: 320,
             }),
             signal: controller.signal,
         });

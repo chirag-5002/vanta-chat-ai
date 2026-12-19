@@ -33,6 +33,7 @@ function detectUnsupportedNetwork(lower) {
 function detectMentionedAmount(lower) {
     // Avoid matching time expressions like "10 pm", "2h", "24/7" or years like "2026"
     const cleaned = lower
+        .replace(/,/g, '')
         .replace(/\b\d+\s*(am|pm|bje|baje|h|hr|hrs|hour|hours|m|min|mins|d|day|days)\b/gi, ' ')
         .replace(/\b24\/7\b/g, ' ');
 
@@ -40,6 +41,56 @@ function detectMentionedAmount(lower) {
     if (!match) return null;
     const num = parseFloat(match[1] || match[2]);
     return isNaN(num) ? null : num;
+}
+
+function formatInr(num) {
+    return `₹${Math.round(num).toLocaleString('en-IN')}`;
+}
+
+export function computeQuoteCalculation(promptText, liveStatus = {}) {
+    const lower = String(promptText || '').toLowerCase();
+    const amt = detectMentionedAmount(lower);
+    if (!amt || amt <= 0) return null;
+
+    const isSell = /\b(sell|selling|bech\w*|payout)\b/i.test(lower);
+    const isBuy = /\b(buy|buying|purchase|kharid\w*|lena)\b/i.test(lower);
+    const isCdm = /\b(cdm|cash\s*deposit)\b/i.test(lower);
+
+    if (isSell && !isBuy && liveStatus.sellPrice) {
+        const gross = amt * liveStatus.sellPrice;
+        const netKyc = Math.max(0, gross - 100);
+        const netNonKyc = Math.max(0, gross - 250);
+        return {
+            side: 'sell',
+            isCdm,
+            amount: amt,
+            rate: liveStatus.sellPrice,
+            gross,
+            netKyc,
+            netNonKyc,
+            summaryText:
+                `At today's sell rate (**₹${liveStatus.sellPrice}/USDT**), **${amt.toLocaleString('en-IN')} USDT** gives **${formatInr(netKyc)} INR** (with KYC, ₹100 fee) or **${formatInr(netNonKyc)} INR** (without KYC, ₹250 fee) — check #usdt-price for live updates and open a ticket in #looking-to-sell.`,
+            promptHint:
+                `[EXACT_CALCULATION_FOR_THIS_MESSAGE]\n- Side: SELL ${amt} USDT\n- Live Sell Rate: ₹${liveStatus.sellPrice}/USDT\n- Gross INR: ${formatInr(gross)}\n- Net Payout With KYC (-₹100 flat fee): ${formatInr(netKyc)} INR\n- Net Payout Without KYC (-₹250 flat fee): ${formatInr(netNonKyc)} INR\n- Note: CDM is NOT supported for selling USDT (payouts are UPI or IMPS only).\n[/EXACT_CALCULATION_FOR_THIS_MESSAGE]`,
+        };
+    }
+
+    if (isBuy && !isSell && liveStatus.buyPrice) {
+        const baseInr = amt * liveStatus.buyPrice;
+        return {
+            side: 'buy',
+            isCdm,
+            amount: amt,
+            rate: liveStatus.buyPrice,
+            baseInr,
+            summaryText:
+                `At today's buy rate (**₹${liveStatus.buyPrice}/USDT**), **${amt.toLocaleString('en-IN')} USDT** is about **${formatInr(baseInr)} INR** plus applicable platform/network fees — check #usdt-price or open a ticket in #looking-to-buy.`,
+            promptHint:
+                `[EXACT_CALCULATION_FOR_THIS_MESSAGE]\n- Side: BUY ${amt} USDT\n- Live Buy Rate: ₹${liveStatus.buyPrice}/USDT\n- Base USDT Value: ${formatInr(baseInr)} INR (plus platform fee: KYC $2 for $50-$499 / 0.5% for $500+; Non-KYC $2/$3/$5/0.5%; +$2 if TRC20)\n[/EXACT_CALCULATION_FOR_THIS_MESSAGE]`,
+        };
+    }
+
+    return null;
 }
 
 function analyzeSentence(raw, replyContextText, liveStatus, lastTopic) {
@@ -59,6 +110,8 @@ function analyzeSentence(raw, replyContextText, liveStatus, lastTopic) {
         mentionedAmount: detectMentionedAmount(lower),
 
         // Semantic clause features extracted from full sentence
+        asksQuote: /\b(how\s*much|amount\s*(?:i|will|shall)|get\s*in\s*inr|in\s*inr|inr|rupees?|rs|kitna\s*milega|kitne\s*mile|kitne\s*rupay|total\s*inr|milega|calculate)\b/i.test(lower),
+        quoteCalc: computeQuoteCalculation(raw, liveStatus),
         asksHow: /\b(how\s*(to|do|can|does|should|will)|kaise|process|step|steps|apply|tarika)\b/i.test(lower),
         asksWhy: /\b(why|kyu|kyon|reason)\b/i.test(lower),
         asksWhich: /\b(which|konsa|kaunsa|what\s*(is|are|'s)|kya\s*(h|hai)|btao|batao|tell\s*me|tell)\b/i.test(lower),
@@ -276,16 +329,36 @@ const INTENT_RULES = [
             : 'Your bank account will never get frozen because all our payment sources are 100% genuine and safe.'),
     },
 
+    // --- INR Quote Calculation (e.g. "if sell 12868$ by upi how much i get") ---
+    {
+        id: 'quote_calc',
+        group: 'rate',
+        topic: (c) => c.quoteCalc?.side || c.lastTopic,
+        allowMulti: false,
+        score: (c) => {
+            if (!c.quoteCalc || c.mentionsCdm && c.quoteCalc.side === 'sell') return 0;
+            if (c.mentionedAmount !== null && c.mentionedAmount < c.minQty) return 0;
+            return c.asksQuote && !c.mentionsFee ? 20 : 0;
+        },
+        render: (c) => c.quoteCalc.summaryText,
+    },
+
     // --- CDM Family ---
     {
         id: 'cdm_sell',
         group: 'cdm',
         topic: 'sell',
         allowMulti: false,
-        score: (c) => (c.mentionsCdm && c.isSell ? 17 : 0),
-        render: (c) => (c.mentionsMinMax
-            ? `We send sell payouts via **UPI** or **IMPS** bank transfer (CDM is only used for buying USDT). Today's minimum limit for selling USDT is **${c.minQty} USDT**.`
-            : 'We send sell payouts via **UPI** or **IMPS** bank transfer (CDM is only used for buying USDT).'),
+        score: (c) => (c.mentionsCdm && c.isSell ? 18 : 0),
+        render: (c) => {
+            if (c.mentionsMinMax) {
+                return `We don't support CDM in USDT selling — sell payouts are only via **UPI** or **IMPS**. Today's minimum limit for selling USDT is **${c.minQty} USDT**.`;
+            }
+            if (c.asksQuote && c.quoteCalc?.side === 'sell') {
+                return `We don't support CDM in USDT selling (payouts are only via **UPI** or **IMPS**). ${c.quoteCalc.summaryText}`;
+            }
+            return "We don't support CDM in USDT selling — we only send sell payouts via **UPI** or **IMPS**.";
+        },
     },
     {
         id: 'cdm_banks',
@@ -396,7 +469,7 @@ const INTENT_RULES = [
         score: (c) => {
             if (/\b(ticket|tickets|per\s*day|ban)\b/i.test(c.lower)) return 0;
             if (c.mentionsMinMax) return 13;
-            if (c.mentionedAmount !== null && c.mentionedAmount >= 1000 && !c.mentionsFee && !c.mentionsRate && !c.mentionsCdm) {
+            if (c.mentionedAmount !== null && c.mentionedAmount >= 1000 && !c.asksQuote && !c.mentionsFee && !c.mentionsRate && !c.mentionsCdm) {
                 return 13;
             }
             return 0;

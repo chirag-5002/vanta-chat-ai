@@ -15,7 +15,7 @@ import {
     getGuildAllowedChannels,
     setGuildAllowedChannel,
 } from './liveStatus.js';
-import { checkStrictGuard, generateFaqReply } from './faqEngine.js';
+import { checkStrictGuard, computeQuoteCalculation, generateFaqReply } from './faqEngine.js';
 import { DEFAULT_GROQ_MODEL, formatAiResponse, generateGroqReply } from './groqClient.js';
 
 // Load environment variables
@@ -55,8 +55,19 @@ if (ENABLE_GEMINI && GEMINI_API_KEY) {
     }
 }
 
+const aiDiagnostics = {
+    groqConfigured: Boolean(GROQ_API_KEY),
+    model: GROQ_MODEL,
+    calls: 0,
+    lastError: null,
+    lastSuccessAt: null,
+};
+
 if (GROQ_API_KEY) {
     console.log(`Groq AI Mode enabled (${GROQ_MODEL}) with live DB status & strict ICN guardrails.`);
+    if (!GROQ_API_KEY.startsWith('gsk_')) {
+        console.warn('[Vanta Warning] GROQ_API_KEY does not start with "gsk_" — double-check Railway Variables!');
+    }
 } else if (!geminiModel) {
     console.log('Running in Zero-API-Key Local FAQ Mode (set GROQ_API_KEY for full-sentence AI comprehension).');
 }
@@ -131,8 +142,9 @@ async function handleChannelConfigCommand(message) {
     const isEnable = /^(enable|add|on)(\s+here|\s+channel)?$/i.test(cleaned);
     const isDisable = /^(disable|remove|off)(\s+here|\s+channel)?$/i.test(cleaned);
     const isList = /^(channels|list\s*channels)$/i.test(cleaned);
+    const isStatus = /^(status|diag|diagnostics|ai\s*status)$/i.test(cleaned);
 
-    if (!isEnable && !isDisable && !isList) return false;
+    if (!isEnable && !isDisable && !isList && !isStatus) return false;
 
     if (!isChannelAdmin(message)) {
         await safeReply(message, {
@@ -155,6 +167,19 @@ async function handleChannelConfigCommand(message) {
         const { channels } = await setGuildAllowedChannel(message.guild.id, message.channel.id, false);
         await safeReply(message, {
             content: `🛑 Auto-reply disabled in <#${message.channel.id}>. (${channels.length} channel(s) remaining)`,
+            allowedMentions: { parse: [], repliedUser: true },
+        });
+        return true;
+    }
+
+    if (isStatus) {
+        const live = await getLiveServerStatusData(message.guild).catch(() => null);
+        const engineLine = aiDiagnostics.groqConfigured
+            ? `Groq AI (\`${aiDiagnostics.model}\`) — calls: \`${aiDiagnostics.calls}\`${aiDiagnostics.lastError ? `, lastError: \`${aiDiagnostics.lastError}\`` : ', healthy ✅'}`
+            : 'Offline Local FAQ Fallback (`GROQ_API_KEY` is NOT set on Railway!)';
+        const priceLine = live ? `Buy: ${live.buyPrice ? `₹${live.buyPrice}` : 'N/A'} | Sell: ${live.sellPrice ? `₹${live.sellPrice}` : 'N/A'} | Min: ${live.minQty} USDT | Mode: ${live.buyModeLabel}` : 'Unavailable';
+        await safeReply(message, {
+            content: `🩺 **Vanta Diagnostics**\n• **AI Engine:** ${engineLine}\n• **DATABASE_URL:** ${process.env.DATABASE_URL ? 'Set ✅' : 'Missing ❌'}\n• **Live Status:** ${priceLine}`,
             allowedMentions: { parse: [], repliedUser: true },
         });
         return true;
@@ -285,7 +310,9 @@ client.on('messageCreate', async (message) => {
             ? `[Replying to ${referencedMsg.author.username}: "${referencedMsg.content.slice(0, 300)}"]\n`
             : '';
         const liveBlock = formatLiveServerStatusBlock(liveStatus);
-        const formattedPrompt = `${liveBlock}\n${replyContext}[User: ${message.author.username} (ID: ${message.author.id})]: ${promptText}`;
+        const quoteCalc = computeQuoteCalculation(promptText, liveStatus);
+        const quoteBlock = quoteCalc?.promptHint ? `\n${quoteCalc.promptHint}` : '';
+        const formattedPrompt = `${liveBlock}${quoteBlock}\n${replyContext}[User: ${message.author.username} (ID: ${message.author.id})]: ${promptText}`;
 
         // 1. Primary Full-Sentence AI via Groq (if GROQ_API_KEY is set and strict guardrails didn't intercept)
         let aiHandled = false;
@@ -309,8 +336,12 @@ client.on('messageCreate', async (message) => {
                         session.groqHistory = session.groqHistory.slice(-8);
                     }
                     aiHandled = true;
+                    aiDiagnostics.calls += 1;
+                    aiDiagnostics.lastError = null;
+                    aiDiagnostics.lastSuccessAt = new Date().toISOString();
                 }
             } catch (groqErr) {
+                aiDiagnostics.lastError = groqErr.message;
                 console.warn('Groq AI request failed, falling back cleanly:', groqErr.message);
             }
         }
