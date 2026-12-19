@@ -16,7 +16,14 @@ import {
     setGuildAllowedChannel,
 } from './liveStatus.js';
 import { checkStrictGuard, computeQuoteCalculation, generateFaqReply } from './faqEngine.js';
-import { DEFAULT_GROQ_MODEL, formatAiResponse, generateGroqReply } from './groqClient.js';
+import {
+    DEFAULT_GROQ_MODEL,
+    formatAiResponse,
+    generateGroqReply,
+    getActiveGroqModel,
+    getAvailableGroqModels,
+    resolveBestGroqModel,
+} from './groqClient.js';
 
 // Load environment variables
 dotenv.config();
@@ -64,9 +71,20 @@ const aiDiagnostics = {
 };
 
 if (GROQ_API_KEY) {
-    console.log(`Groq AI Mode enabled (${GROQ_MODEL}) with live DB status & strict ICN guardrails.`);
+    console.log(`Groq AI Mode enabled (requested: ${GROQ_MODEL}) with live DB status & strict ICN guardrails.`);
     if (!GROQ_API_KEY.startsWith('gsk_')) {
         console.warn('[Vanta Warning] GROQ_API_KEY does not start with "gsk_" — double-check Railway Variables!');
+    }
+    const { resolved, available } = await resolveBestGroqModel(GROQ_API_KEY, GROQ_MODEL);
+    aiDiagnostics.model = resolved;
+    if (available.length > 0) {
+        console.log(`[Groq] Active model selected: ${resolved} (${available.length} chat model(s) permitted on this key).`);
+        if (resolved !== GROQ_MODEL) {
+            console.log(`[Groq] Note: Requested "${GROQ_MODEL}" was unavailable on this key; auto-switched to "${resolved}".`);
+        }
+    } else {
+        aiDiagnostics.lastError = 'No permitted chat models returned by Groq /v1/models (check Groq Console -> Settings -> Limits)';
+        console.warn(`[Groq Warning] ${aiDiagnostics.lastError}`);
     }
 } else if (!geminiModel) {
     console.log('Running in Zero-API-Key Local FAQ Mode (set GROQ_API_KEY for full-sentence AI comprehension).');
@@ -174,8 +192,10 @@ async function handleChannelConfigCommand(message) {
 
     if (isStatus) {
         const live = await getLiveServerStatusData(message.guild).catch(() => null);
+        const activeModel = getActiveGroqModel(aiDiagnostics.model);
+        const availableCount = getAvailableGroqModels().length;
         const engineLine = aiDiagnostics.groqConfigured
-            ? `Groq AI (\`${aiDiagnostics.model}\`) — calls: \`${aiDiagnostics.calls}\`${aiDiagnostics.lastError ? `, lastError: \`${aiDiagnostics.lastError}\`` : ', healthy ✅'}`
+            ? `Groq AI (\`${activeModel}\`, permitted: ${availableCount}) — calls: \`${aiDiagnostics.calls}\`${aiDiagnostics.lastError ? `, lastError: \`${aiDiagnostics.lastError}\`` : ', healthy ✅'}`
             : 'Offline Local FAQ Fallback (`GROQ_API_KEY` is NOT set on Railway!)';
         const priceLine = live ? `Buy: ${live.buyPrice ? `₹${live.buyPrice}` : 'N/A'} | Sell: ${live.sellPrice ? `₹${live.sellPrice}` : 'N/A'} | Min: ${live.minQty} USDT | Mode: ${live.buyModeLabel}` : 'Unavailable';
         await safeReply(message, {

@@ -1,22 +1,104 @@
 /**
  * Groq AI client for Vanta AI (OpenAI-compatible REST API via native fetch).
- * Gives Vanta full-sentence comprehension with systemInstruction.md, live DB status,
- * clickable Discord <#channelId> formatting, and per-user conversation memory.
+ * Auto-discovers permitted chat models on your Groq account via /openai/v1/models
+ * so model restrictions or deprecations never leave Vanta stuck on HTTP 404.
  */
 
 import { formatChannelLinks } from './faqEngine.js';
 
-const GROQ_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_CHAT_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_MODELS_ENDPOINT = 'https://api.groq.com/openai/v1/models';
 export const DEFAULT_GROQ_MODEL = 'llama-3.3-70b-versatile';
 
+export const PREFERRED_CHAT_MODELS = [
+    'llama-3.3-70b-versatile',
+    'openai/gpt-oss-120b',
+    'meta-llama/llama-4-maverick-17b-128e-instruct',
+    'meta-llama/llama-4-scout-17b-16e-instruct',
+    'qwen/qwen3-32b',
+    'llama-3.1-8b-instant',
+    'openai/gpt-oss-20b',
+    'gemma2-9b-it',
+];
+
+const NON_CHAT_MODEL_PATTERN = /(whisper|tts|playai|orpheus|guard|safeguard|embed|vision-preview)/i;
+
+let cachedResolvedModel = null;
+let cachedAvailableModels = [];
+
+export function getActiveGroqModel(fallback = DEFAULT_GROQ_MODEL) {
+    return cachedResolvedModel || fallback;
+}
+
+export function getAvailableGroqModels() {
+    return cachedAvailableModels;
+}
+
 /**
- * Ensures AI replies always start with a single clean `Hey <@userId>, ` greeting
+ * Queries Groq /openai/v1/models and returns permitted chat models in priority order.
+ */
+export async function fetchAvailableGroqChatModels(apiKey, timeoutMs = 6000) {
+    if (!apiKey) return [];
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+        const res = await fetch(GROQ_MODELS_ENDPOINT, {
+            method: 'GET',
+            headers: { 'Authorization': `Bearer ${apiKey}` },
+            signal: controller.signal,
+        });
+        if (!res.ok) return [];
+
+        const data = await res.json().catch(() => null);
+        const ids = Array.isArray(data?.data)
+            ? data.data
+                .filter((m) => m?.id && m.active !== false && !NON_CHAT_MODEL_PATTERN.test(m.id))
+                .map((m) => m.id)
+            : [];
+
+        const ordered = [];
+        for (const pref of PREFERRED_CHAT_MODELS) {
+            if (ids.includes(pref)) ordered.push(pref);
+        }
+        for (const id of ids) {
+            if (!ordered.includes(id)) ordered.push(id);
+        }
+
+        cachedAvailableModels = ordered;
+        return ordered;
+    } catch {
+        return [];
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
+ * Resolves the best active chat model for the given API key and caches it.
+ */
+export async function resolveBestGroqModel(apiKey, preferred = DEFAULT_GROQ_MODEL) {
+    const available = await fetchAvailableGroqChatModels(apiKey);
+    if (available.length === 0) {
+        return { resolved: preferred, available: [] };
+    }
+    const chosen = available.includes(preferred) ? preferred : available[0];
+    cachedResolvedModel = chosen;
+    return { resolved: chosen, available };
+}
+
+/**
+ * Ensures AI replies strip any hidden reasoning tags, start cleanly with `Hey <@userId>, `,
  * and render channel mentions as clickable `<#channelId>` links (never in backticks).
  */
 export function formatAiResponse(rawText, userId, channelMentions = {}) {
     if (!rawText) return '';
 
-    let text = String(rawText).trim();
+    let text = String(rawText)
+        .replace(/<think>[\s\S]*?<\/think>\s*/gi, '')
+        .trim();
+
     // Unwrap accidental inline code backticks around Discord channel links or #slugs
     text = text.replace(/`((?:<#\d+>|#[a-z0-9-]+))`/gi, '$1');
     text = formatChannelLinks(text, channelMentions);
@@ -32,16 +114,7 @@ export function formatAiResponse(rawText, userId, channelMentions = {}) {
     return `Hey <@${userId}>, ${text}`;
 }
 
-export async function generateGroqReply({
-    apiKey,
-    model = DEFAULT_GROQ_MODEL,
-    systemPrompt,
-    history = [],
-    userMessage,
-    timeoutMs = 9000,
-}) {
-    if (!apiKey) return null;
-
+async function callGroqChatOnce({ apiKey, model, systemPrompt, history, userMessage, timeoutMs }) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -52,7 +125,7 @@ export async function generateGroqReply({
             { role: 'user', content: userMessage },
         ];
 
-        const res = await fetch(GROQ_ENDPOINT, {
+        const res = await fetch(GROQ_CHAT_ENDPOINT, {
             method: 'POST',
             headers: {
                 'Authorization': `Bearer ${apiKey}`,
@@ -69,13 +142,72 @@ export async function generateGroqReply({
 
         if (!res.ok) {
             const errText = await res.text().catch(() => '');
-            throw new Error(`Groq HTTP ${res.status}: ${errText.slice(0, 200)}`);
+            const err = new Error(`Groq HTTP ${res.status}: ${errText.slice(0, 200)}`);
+            err.status = res.status;
+            throw err;
         }
 
         const data = await res.json();
-        const content = data?.choices?.[0]?.message?.content?.trim();
-        return content || null;
+        return data?.choices?.[0]?.message?.content?.trim() || null;
     } finally {
         clearTimeout(timer);
+    }
+}
+
+export async function generateGroqReply({
+    apiKey,
+    model = DEFAULT_GROQ_MODEL,
+    systemPrompt,
+    history = [],
+    userMessage,
+    timeoutMs = 9000,
+}) {
+    if (!apiKey) return null;
+
+    const initialModel = cachedResolvedModel || model;
+    try {
+        const content = await callGroqChatOnce({
+            apiKey,
+            model: initialModel,
+            systemPrompt,
+            history,
+            userMessage,
+            timeoutMs,
+        });
+        cachedResolvedModel = initialModel;
+        return content;
+    } catch (err) {
+        const isModelAccessErr = err?.status === 404 || err?.status === 403 || /model_not_found|model_decommissioned|does not exist/i.test(err?.message || '');
+        if (!isModelAccessErr) {
+            throw err;
+        }
+
+        // Auto-discover available models for this Groq key and retry cleanly
+        cachedResolvedModel = null;
+        const available = await fetchAvailableGroqChatModels(apiKey);
+        const candidates = available.filter((id) => id !== initialModel).slice(0, 3);
+        if (candidates.length === 0) {
+            throw err;
+        }
+
+        let lastErr = err;
+        for (const candidate of candidates) {
+            try {
+                const content = await callGroqChatOnce({
+                    apiKey,
+                    model: candidate,
+                    systemPrompt,
+                    history,
+                    userMessage,
+                    timeoutMs,
+                });
+                cachedResolvedModel = candidate;
+                console.log(`[Groq] Auto-switched from "${initialModel}" to permitted model "${candidate}".`);
+                return content;
+            } catch (retryErr) {
+                lastErr = retryErr;
+            }
+        }
+        throw lastErr;
     }
 }
