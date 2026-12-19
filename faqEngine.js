@@ -77,16 +77,36 @@ export function computeQuoteCalculation(promptText, liveStatus = {}) {
 
     if (isBuy && !isSell && liveStatus.buyPrice) {
         const baseInr = amt * liveStatus.buyPrice;
+        const fmtUsd = (n) => (Number.isInteger(n) ? `${n}` : `${Number(n.toFixed(2))}`);
+
+        const kycBaseFee = amt < 500 ? 2 : +(amt * 0.005).toFixed(2);
+        const nonKycBaseFee = amt <= 100 ? 2 : (amt <= 500 ? 3 : (amt <= 1200 ? 5 : +(amt * 0.005).toFixed(2)));
+        const kycFeeLabel = amt < 500 ? '$2' : `0.5% ($${fmtUsd(kycBaseFee)})`;
+        const nonKycFeeLabel = amt <= 100 ? '$2' : (amt <= 500 ? '$3' : (amt <= 1200 ? '$5' : `0.5% ($${fmtUsd(nonKycBaseFee)})`));
+
+        const kycNetBep = Math.max(0, +(amt - kycBaseFee).toFixed(2));
+        const kycNetTrc = Math.max(0, +(amt - kycBaseFee - 2).toFixed(2));
+        const nonKycNetBep = Math.max(0, +(amt - nonKycBaseFee).toFixed(2));
+        const nonKycNetTrc = Math.max(0, +(amt - nonKycBaseFee - 2).toFixed(2));
+
+        const amtDisplay = Number.isInteger(amt) ? amt.toLocaleString('en-IN') : fmtUsd(amt);
+
         return {
             side: 'buy',
             isCdm,
             amount: amt,
             rate: liveStatus.buyPrice,
             baseInr,
+            kycBaseFee,
+            nonKycBaseFee,
+            kycNetBep,
+            kycNetTrc,
+            nonKycNetBep,
+            nonKycNetTrc,
             summaryText:
-                `At today's buy rate (**₹${liveStatus.buyPrice}/USDT**), **${amt.toLocaleString('en-IN')} USDT** is about **${formatInr(baseInr)} INR** plus applicable platform/network fees — check #usdt-price or open a ticket in #looking-to-buy.`,
+                `For **${amtDisplay} USDT** at today's buy rate (**₹${liveStatus.buyPrice}/USDT**), you pay **${formatInr(baseInr)} INR**. **With KYC** (${kycFeeLabel} fee): get **${fmtUsd(kycNetBep)} USDT** (BEP20) or **${fmtUsd(kycNetTrc)} USDT** (TRC20, +$2); **Without KYC** (${nonKycFeeLabel} fee): get **${fmtUsd(nonKycNetBep)} USDT** (BEP20) or **${fmtUsd(nonKycNetTrc)} USDT** (TRC20, +$2). Open #looking-to-buy to start!`,
             promptHint:
-                `[EXACT_CALCULATION_FOR_THIS_MESSAGE]\n- Side: BUY ${amt} USDT\n- Live Buy Rate: ₹${liveStatus.buyPrice}/USDT\n- Base USDT Value: ${formatInr(baseInr)} INR (plus platform fee: KYC $2 for $50-$499 / 0.5% for $500+; Non-KYC $2/$3/$5/0.5%; +$2 if TRC20)\n[/EXACT_CALCULATION_FOR_THIS_MESSAGE]`,
+                `[EXACT_CALCULATION_FOR_THIS_MESSAGE]\n- Side: BUY ${amt} USDT\n- Live Buy Rate: ₹${liveStatus.buyPrice}/USDT\n- Total INR to Pay: ${formatInr(baseInr)} INR (${amt} × ₹${liveStatus.buyPrice})\n- With KYC: ${kycFeeLabel} platform fee → Receive ${fmtUsd(kycNetBep)} USDT on BEP20, or ${fmtUsd(kycNetTrc)} USDT on TRC20 (+$2 network fee)\n- Without KYC: ${nonKycFeeLabel} platform fee → Receive ${fmtUsd(nonKycNetBep)} USDT on BEP20, or ${fmtUsd(nonKycNetTrc)} USDT on TRC20 (+$2 network fee)\n[/EXACT_CALCULATION_FOR_THIS_MESSAGE]`,
         };
     }
 
@@ -110,7 +130,7 @@ function analyzeSentence(raw, replyContextText, liveStatus, lastTopic) {
         mentionedAmount: detectMentionedAmount(lower),
 
         // Semantic clause features extracted from full sentence
-        asksQuote: /\b(how\s*much|amount\s*(?:i|will|shall)|get\s*in\s*inr|in\s*inr|inr|rupees?|rs|kitna\s*milega|kitne\s*mile|kitne\s*rupay|total\s*inr|milega|calculate)\b/i.test(lower),
+        asksQuote: /\b(how\s*much|amount\s*(?:i|will|shall)|get\s*in\s*inr|in\s*inr|inr|rupees?|rs|kitna\s*milega|kitne\s*mile|kitne\s*rupay|total\s*inr|milega|calculate|after\s*fees?|need\s*to\s*pay|have\s*to\s*pay|receive)\b/i.test(lower),
         quoteCalc: computeQuoteCalculation(raw, liveStatus),
         asksHow: /\b(how\s*(to|do|can|does|should|will)|kaise|process|step|steps|apply|tarika)\b/i.test(lower),
         asksWhy: /\b(why|kyu|kyon|reason)\b/i.test(lower),
@@ -329,16 +349,16 @@ const INTENT_RULES = [
             : 'Your bank account will never get frozen because all our payment sources are 100% genuine and safe.'),
     },
 
-    // --- INR Quote Calculation (e.g. "if sell 12868$ by upi how much i get") ---
+    // --- INR Quote Calculation (e.g. "if sell 12868$ by upi how much i get" or "buy 347$ after fees") ---
     {
         id: 'quote_calc',
         group: 'rate',
         topic: (c) => c.quoteCalc?.side || c.lastTopic,
         allowMulti: false,
         score: (c) => {
-            if (!c.quoteCalc || c.mentionsCdm && c.quoteCalc.side === 'sell') return 0;
+            if (!c.quoteCalc || (c.mentionsCdm && c.quoteCalc.side === 'sell')) return 0;
             if (c.mentionedAmount !== null && c.mentionedAmount < c.minQty) return 0;
-            return c.asksQuote && !c.mentionsFee ? 20 : 0;
+            return c.asksQuote ? 21 : 0;
         },
         render: (c) => c.quoteCalc.summaryText,
     },

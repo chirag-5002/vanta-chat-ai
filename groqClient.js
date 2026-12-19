@@ -12,9 +12,9 @@ export const DEFAULT_GROQ_MODEL = 'llama-3.3-70b-versatile';
 
 export const PREFERRED_CHAT_MODELS = [
     'llama-3.3-70b-versatile',
-    'openai/gpt-oss-120b',
     'meta-llama/llama-4-maverick-17b-128e-instruct',
     'meta-llama/llama-4-scout-17b-16e-instruct',
+    'openai/gpt-oss-120b',
     'qwen/qwen3-32b',
     'llama-3.1-8b-instant',
     'openai/gpt-oss-20b',
@@ -125,18 +125,22 @@ async function callGroqChatOnce({ apiKey, model, systemPrompt, history, userMess
             { role: 'user', content: userMessage },
         ];
 
+        const isReasoningModel = /(gpt-oss|qwen3)/i.test(model);
+        const body = {
+            model,
+            messages,
+            temperature: 0.25,
+            max_tokens: isReasoningModel ? 1200 : 350,
+            ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
+        };
+
         const res = await fetch(GROQ_CHAT_ENDPOINT, {
             method: 'POST',
             headers: {
                 'Authorization': `Bearer ${apiKey}`,
                 'Content-Type': 'application/json',
             },
-            body: JSON.stringify({
-                model,
-                messages,
-                temperature: 0.25,
-                max_tokens: 320,
-            }),
+            body: JSON.stringify(body),
             signal: controller.signal,
         });
 
@@ -148,7 +152,14 @@ async function callGroqChatOnce({ apiKey, model, systemPrompt, history, userMess
         }
 
         const data = await res.json();
-        return data?.choices?.[0]?.message?.content?.trim() || null;
+        const choice = data?.choices?.[0];
+        const content = choice?.message?.content?.trim();
+        if (!content) {
+            const err = new Error(`Groq returned empty content for "${model}" (finish_reason=${choice?.finish_reason || 'unknown'})`);
+            err.status = 502;
+            throw err;
+        }
+        return content;
     } finally {
         clearTimeout(timer);
     }
@@ -177,8 +188,12 @@ export async function generateGroqReply({
         cachedResolvedModel = initialModel;
         return content;
     } catch (err) {
-        const isModelAccessErr = err?.status === 404 || err?.status === 403 || /model_not_found|model_decommissioned|does not exist/i.test(err?.message || '');
-        if (!isModelAccessErr) {
+        const isRetryableModelErr =
+            err?.status === 404 ||
+            err?.status === 403 ||
+            err?.status === 502 ||
+            /model_not_found|model_decommissioned|does not exist|empty content/i.test(err?.message || '');
+        if (!isRetryableModelErr) {
             throw err;
         }
 
