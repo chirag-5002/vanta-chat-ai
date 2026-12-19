@@ -299,7 +299,7 @@ export function formatLiveServerStatusBlock(d) {
     const channelEntries = Object.entries(d?.channelMentions || {});
     const channelBlock = channelEntries.length > 0
         ? [
-            '[CLICKABLE_CHANNELS] (ALWAYS use these exact <#id> tokens when referencing channels, NEVER put them in backticks)',
+            '[CLICKABLE_CHANNELS] (ALWAYS use ONLY the <#id> token once — NEVER put it in backticks or write #name (<#id>) twice)',
             ...channelEntries.map(([slug, token]) => `- #${slug} -> ${token}`),
             '[/CLICKABLE_CHANNELS]',
         ].join('\n')

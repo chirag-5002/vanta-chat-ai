@@ -103,6 +103,10 @@ export function formatAiResponse(rawText, userId, channelMentions = {}) {
     text = text.replace(/`((?:<#\d+>|#[a-z0-9-]+))`/gi, '$1');
     text = formatChannelLinks(text, channelMentions);
 
+    // Collapse redundant duplicate channel mentions like "<#123> (<#123>)" or "#slug (<#123>)"
+    text = text.replace(/(<#\d+>)\s*\(\s*\1\s*\)/g, '$1');
+    text = text.replace(/(<#\d+>)(?:\s*\1)+/g, '$1');
+
     // Normalize leading greeting so we never double-prefix `Hey <@userId>,`
     const userMentionPattern = new RegExp(`^hey\\s*,?\\s*<@!?${userId}>[,:\\s-]*`, 'i');
     if (userMentionPattern.test(text)) {
