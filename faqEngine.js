@@ -79,17 +79,18 @@ export function computeQuoteCalculation(promptText, liveStatus = {}) {
         const baseInr = amt * liveStatus.buyPrice;
         const fmtUsd = (n) => (Number.isInteger(n) ? `${n}` : `${Number(n.toFixed(2))}`);
 
-        const kycBaseFee = amt < 500 ? 2 : +(amt * 0.005).toFixed(2);
-        const nonKycBaseFee = amt <= 100 ? 2 : (amt <= 500 ? 3 : (amt <= 1200 ? 5 : +(amt * 0.005).toFixed(2)));
-        const kycFeeLabel = amt < 500 ? '$2' : `0.5% ($${fmtUsd(kycBaseFee)})`;
-        const nonKycFeeLabel = amt <= 100 ? '$2' : (amt <= 500 ? '$3' : (amt <= 1200 ? '$5' : `0.5% ($${fmtUsd(nonKycBaseFee)})`));
+        const kycBaseFee = amt <= 500 ? 2 : (amt <= 1200 ? 2.5 : +(amt * 0.005).toFixed(2));
+        const nonKycBaseFee = amt <= 500 ? 2 : (amt <= 1200 ? 3.5 : +(amt * 0.005).toFixed(2));
+        const kycFeeLabel = amt <= 500 ? '$2' : (amt <= 1200 ? '$2.50' : `0.5% ($${fmtUsd(kycBaseFee)})`);
+        const nonKycFeeLabel = amt <= 500 ? '$2' : (amt <= 1200 ? '$3.50' : `0.5% ($${fmtUsd(nonKycBaseFee)})`);
 
         const kycNetBep = Math.max(0, +(amt - kycBaseFee).toFixed(2));
-        const kycNetTrc = Math.max(0, +(amt - kycBaseFee - 2).toFixed(2));
         const nonKycNetBep = Math.max(0, +(amt - nonKycBaseFee).toFixed(2));
-        const nonKycNetTrc = Math.max(0, +(amt - nonKycBaseFee - 2).toFixed(2));
-
         const amtDisplay = Number.isInteger(amt) ? amt.toLocaleString('en-IN') : fmtUsd(amt);
+
+        const netBreakdownText = kycBaseFee === nonKycBaseFee
+            ? `**With KYC & Without KYC** (${kycFeeLabel} platform fee): receive **${fmtUsd(kycNetBep)} USDT** on **BEP20** ($0 gas), or **${fmtUsd(kycNetBep)} USDT minus live TRC20 gas** on **TRC20** (Admin confirms exact gas in ticket).`
+            : `**With KYC** (${kycFeeLabel} fee): receive **${fmtUsd(kycNetBep)} USDT** on BEP20 (or minus live gas on TRC20); **Without KYC** (${nonKycFeeLabel} fee): receive **${fmtUsd(nonKycNetBep)} USDT** on BEP20 (or minus live gas on TRC20).`;
 
         return {
             side: 'buy',
@@ -100,13 +101,11 @@ export function computeQuoteCalculation(promptText, liveStatus = {}) {
             kycBaseFee,
             nonKycBaseFee,
             kycNetBep,
-            kycNetTrc,
             nonKycNetBep,
-            nonKycNetTrc,
             summaryText:
-                `For **${amtDisplay} USDT** at today's buy rate (**₹${liveStatus.buyPrice}/USDT**), you pay **${formatInr(baseInr)} INR**. **With KYC** (${kycFeeLabel} fee): get **${fmtUsd(kycNetBep)} USDT** (BEP20) or **${fmtUsd(kycNetTrc)} USDT** (TRC20, +$2); **Without KYC** (${nonKycFeeLabel} fee): get **${fmtUsd(nonKycNetBep)} USDT** (BEP20) or **${fmtUsd(nonKycNetTrc)} USDT** (TRC20, +$2). Open #looking-to-buy to start!`,
+                `For **${amtDisplay} USDT** at today's buy rate (**₹${liveStatus.buyPrice}/USDT**), you pay **${formatInr(baseInr)} INR**. ${netBreakdownText} **Note:** TRC20 always costs extra due to higher gas fees — choose BEP20 for zero gas or be ready for live TRC20 gas. Open #looking-to-buy to start!`,
             promptHint:
-                `[EXACT_CALCULATION_FOR_THIS_MESSAGE]\n- Side: BUY ${amt} USDT\n- Live Buy Rate: ₹${liveStatus.buyPrice}/USDT\n- Total INR to Pay: ${formatInr(baseInr)} INR (${amt} × ₹${liveStatus.buyPrice})\n- With KYC: ${kycFeeLabel} platform fee → Receive ${fmtUsd(kycNetBep)} USDT on BEP20, or ${fmtUsd(kycNetTrc)} USDT on TRC20 (+$2 network fee)\n- Without KYC: ${nonKycFeeLabel} platform fee → Receive ${fmtUsd(nonKycNetBep)} USDT on BEP20, or ${fmtUsd(nonKycNetTrc)} USDT on TRC20 (+$2 network fee)\n[/EXACT_CALCULATION_FOR_THIS_MESSAGE]`,
+                `[EXACT_CALCULATION_FOR_THIS_MESSAGE]\n- Side: BUY ${amt} USDT\n- Live Buy Rate: ₹${liveStatus.buyPrice}/USDT\n- Total INR to Pay: ${formatInr(baseInr)} INR (${amt} × ₹${liveStatus.buyPrice})\n- With KYC: ${kycFeeLabel} platform fee → Receive ${fmtUsd(kycNetBep)} USDT on BEP20 ($0 extra gas), or ${fmtUsd(kycNetBep)} USDT minus live TRC20 gas on TRC20 (Admin confirms exact live gas in ticket)\n- Without KYC: ${nonKycFeeLabel} platform fee → Receive ${fmtUsd(nonKycNetBep)} USDT on BEP20 ($0 extra gas), or ${fmtUsd(nonKycNetBep)} USDT minus live TRC20 gas on TRC20 (Admin confirms exact live gas in ticket)\n- Important Note: TRC20 always incurs extra live gas fees; BEP20 has zero extra gas.\n[/EXACT_CALCULATION_FOR_THIS_MESSAGE]`,
         };
     }
 
@@ -416,8 +415,8 @@ const INTENT_RULES = [
         group: 'network',
         topic: 'buy',
         allowMulti: true,
-        score: (c) => (/\b(trc20|trc|tron)\b/i.test(c.lower) && /\b(why|extra|2\$|\$2|cost|difference|zyada|mehanga)\b/i.test(c.lower) ? 17 : 0),
-        render: () => 'TRON (TRC20) has higher network gas fees, so a $2 charge applies on TRC20 buys while BEP20 has no extra fee.',
+        score: (c) => (/\b(trc20|trc|tron)\b/i.test(c.lower) && /\b(why|extra|gas|2\$|\$2|cost|difference|zyada|mehanga)\b/i.test(c.lower) ? 17 : 0),
+        render: () => 'TRC20 always costs extra due to higher network gas fees (Admin shares the exact live gas charge in your ticket) — choose BEP20 for zero gas fee, or be ready to bear TRC20 gas.',
     },
     {
         id: 'networks_supported',
@@ -474,9 +473,9 @@ const INTENT_RULES = [
                 return 'Sell fee is a flat **₹100** with KYC or **₹250** without KYC (even on big amounts like 2000 USDT).';
             }
             if (buySide && !sellSide) {
-                return 'Buy fees: with KYC $2 ($50-$499) or 0.5% ($500+); without KYC $2 ($50-$100), $3 ($101-$500), $5 ($501-$1200), 0.5% ($1201+). TRC20 adds +$2; BEP20 has no extra fee.';
+                return 'Buy fees: with KYC $2 ($50-$500), $2.50 ($501-$1,200), 0.5% ($1,201+); without KYC $2 ($50-$500), $3.50 ($501-$1,200), 0.5% ($1,201+). BEP20 has zero gas fee, while TRC20 adds live gas (confirmed by Admin in ticket).';
             }
-            return 'Sell fee is flat **₹100** (KYC) / **₹250** (Non-KYC). Buy fee starts at **$2** (BEP20) or **$4** (TRC20) — check #looking-to-buy for full slabs.';
+            return 'Sell fee is flat **₹100** (KYC) / **₹250** (Non-KYC). Buy fee starts at **$2** (BEP20 $0 gas, TRC20 + live gas) — check #looking-to-buy for full slabs.';
         },
     },
 
