@@ -5,7 +5,7 @@ const channelConfigCache = new Map();
 let pgPool = null;
 let pgUnavailable = false;
 
-async function getPgPool() {
+export async function getPgPool() {
     if (pgUnavailable || !process.env.DATABASE_URL) return null;
     if (pgPool) return pgPool;
 

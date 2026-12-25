@@ -11,4 +11,6 @@ logs/
 
 # Local review docs & OS files (not needed on GitHub)
 ICN_FAQ_REVIEW.md
+ICN_QA_REVIEW*.md
+vanta_qa_logs*.md
 .DS_Store

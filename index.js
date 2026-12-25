@@ -1,4 +1,4 @@
-import { Client, GatewayIntentBits, ActivityType, PermissionFlagsBits, Events } from 'discord.js';
+import { AttachmentBuilder, Client, GatewayIntentBits, ActivityType, PermissionFlagsBits, Events } from 'discord.js';
 import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
@@ -16,14 +16,8 @@ import {
     setGuildAllowedChannel,
 } from './liveStatus.js';
 import { checkStrictGuard, computeQuoteCalculation, generateFaqReply } from './faqEngine.js';
-import {
-    DEFAULT_GROQ_MODEL,
-    formatAiResponse,
-    generateGroqReply,
-    getActiveGroqModel,
-    getAvailableGroqModels,
-    resolveBestGroqModel,
-} from './groqClient.js';
+import { DEFAULT_GROQ_MODEL, formatAiResponse, generateGroqReply, getActiveGroqModel, getAvailableGroqModels, resolveBestGroqModel } from './groqClient.js';
+import { fetchMonthVantaLogs, fetchRecentVantaLogs, formatLogsAsMarkdown, getCurrentIstYearMonth, logVantaQA } from './qaLogger.js';
 
 // Load environment variables
 dotenv.config();
@@ -161,8 +155,10 @@ async function handleChannelConfigCommand(message) {
     const isDisable = /^(disable|remove|off)(\s+here|\s+channel)?$/i.test(cleaned);
     const isList = /^(channels|list\s*channels)$/i.test(cleaned);
     const isStatus = /^(status|diag|diagnostics|ai\s*status)$/i.test(cleaned);
+    const logsMatch = cleaned.match(/^(?:logs|export|questions)(?:\s+(month|\d{4}-\d{2}|\d+))?$/i);
+    const isLogs = Boolean(logsMatch);
 
-    if (!isEnable && !isDisable && !isList && !isStatus) return false;
+    if (!isEnable && !isDisable && !isList && !isStatus && !isLogs) return false;
 
     if (!isChannelAdmin(message)) {
         await safeReply(message, {
@@ -200,6 +196,29 @@ async function handleChannelConfigCommand(message) {
         const priceLine = live ? `Buy: ${live.buyPrice ? `₹${live.buyPrice}` : 'N/A'} | Sell: ${live.sellPrice ? `₹${live.sellPrice}` : 'N/A'} | Min: ${live.minQty} USDT | Mode: ${live.buyModeLabel}` : 'Unavailable';
         await safeReply(message, {
             content: `🩺 **Vanta Diagnostics**\n• **AI Engine:** ${engineLine}\n• **DATABASE_URL:** ${process.env.DATABASE_URL ? 'Set ✅' : 'Missing ❌'}\n• **Live Status:** ${priceLine}`,
+            allowedMentions: { parse: [], repliedUser: true },
+        });
+        return true;
+    }
+
+    if (isLogs) {
+        const arg = (logsMatch[1] || '').toLowerCase();
+        const isMonthMode = arg === 'month' || /^\d{4}-\d{2}$/.test(arg);
+        const dateTag = isMonthMode
+            ? (arg === 'month' ? getCurrentIstYearMonth() : arg)
+            : new Date().toISOString().slice(0, 10);
+
+        const { rows, source } = isMonthMode
+            ? await fetchMonthVantaLogs(message.guild.id, dateTag, 1000)
+            : await fetchRecentVantaLogs(message.guild.id, arg ? Math.min(500, Math.max(1, parseInt(arg, 10))) : 100);
+
+        const markdown = formatLogsAsMarkdown(rows, message.guild.name, source);
+        const file = new AttachmentBuilder(Buffer.from(markdown, 'utf8'), {
+            name: `vanta_qa_logs_${dateTag}.md`,
+        });
+        await safeReply(message, {
+            content: `📝 Exported **${rows.length}** Q&A log(s) (${isMonthMode ? `month \`${dateTag}\`` : 'latest first'}) from **${source}**.`,
+            files: [file],
             allowedMentions: { parse: [], repliedUser: true },
         });
         return true;
@@ -336,6 +355,8 @@ client.on('messageCreate', async (message) => {
 
         // 1. Primary Full-Sentence AI via Groq (if GROQ_API_KEY is set and strict guardrails didn't intercept)
         let aiHandled = false;
+        let usedEngine = guardHit ? 'guard' : (faqResult.matched ? 'faq' : 'faq-fallback');
+        let usedModel = null;
         if (!guardHit && GROQ_API_KEY) {
             try {
                 await message.channel.sendTyping().catch(() => null);
@@ -356,6 +377,8 @@ client.on('messageCreate', async (message) => {
                         session.groqHistory = session.groqHistory.slice(-8);
                     }
                     aiHandled = true;
+                    usedEngine = 'groq';
+                    usedModel = getActiveGroqModel(aiDiagnostics.model);
                     aiDiagnostics.calls += 1;
                     aiDiagnostics.lastError = null;
                     aiDiagnostics.lastSuccessAt = new Date().toISOString();
@@ -379,6 +402,8 @@ client.on('messageCreate', async (message) => {
                 if (aiText) {
                     finalReplyText = formatAiResponse(aiText, message.author.id, liveStatus.channelMentions);
                     session.history = await chat.getHistory();
+                    usedEngine = 'gemini';
+                    usedModel = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
                 }
             } catch (aiErr) {
                 console.warn('Optional Gemini fallback skipped:', aiErr.message);
@@ -404,6 +429,19 @@ client.on('messageCreate', async (message) => {
                 await message.channel.send({ content: chunk, allowedMentions: safeMentions });
             }
         }
+
+        // Save every answered Q&A asynchronously for post-launch quality review
+        logVantaQA({
+            guildId: message.guild?.id || 'dm',
+            channelId: message.channel.id,
+            channelName: message.channel?.name || '',
+            userId: message.author.id,
+            userTag: message.author.tag || message.author.username,
+            question: promptText,
+            reply: finalReplyText,
+            engine: usedEngine,
+            model: usedModel,
+        }).catch(() => null);
     } catch (error) {
         console.error('Error handling chat message:', error);
     }
