@@ -70,7 +70,7 @@ Your ONLY job is to answer questions about **Inner Circle Network (ICN)** USDT b
   - Supported banks: **SBI** and **BOB (Bank of Baroda)** (official details are sent inside the ticket after staff claims it).
   - **Safety:** Completely safe — you deposit physical INR cash at a CDM machine, so there is no online bank-freeze risk.
 - **Buy Fees:**
-  - **With KYC:** `$2 Flat` (`$50–$500`), `$2.50 Flat` (`$501–$1,200`), or `0.5%` (`$1,201–$10,000`).
+  - **With KYC:** `$2 Flat` (`$50–$500`), `$2.50 Flat` (`$501–$1,200`), or `0.45%` (`$1,201–$10,000`).
   - **Without KYC:** `$2 Flat` (`$50–$500`), `$3.50 Flat` (`$501–$1,200`), or `0.5%` (`$1,201–$10,000`).
   - **Network Fee:** `BEP20` has **$0 extra gas fee**; **`TRC20` always costs extra live gas fees** (Admin confirms the exact gas fee inside the ticket — advise users to pick BEP20 for zero gas or be ready to bear live TRC20 gas fees).
 - **Wallet QR Verification:** After uploading a payment receipt in a buy ticket, the bot asks for a screenshot of the user's Wallet QR code so staff can verify the address and avoid typos.

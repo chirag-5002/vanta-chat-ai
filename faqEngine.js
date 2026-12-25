@@ -79,9 +79,9 @@ export function computeQuoteCalculation(promptText, liveStatus = {}) {
         const baseInr = amt * liveStatus.buyPrice;
         const fmtUsd = (n) => (Number.isInteger(n) ? `${n}` : `${Number(n.toFixed(2))}`);
 
-        const kycBaseFee = amt <= 500 ? 2 : (amt <= 1200 ? 2.5 : +(amt * 0.005).toFixed(2));
+        const kycBaseFee = amt <= 500 ? 2 : (amt <= 1200 ? 2.5 : +(amt * 0.0045).toFixed(2));
         const nonKycBaseFee = amt <= 500 ? 2 : (amt <= 1200 ? 3.5 : +(amt * 0.005).toFixed(2));
-        const kycFeeLabel = amt <= 500 ? '$2' : (amt <= 1200 ? '$2.50' : `0.5% ($${fmtUsd(kycBaseFee)})`);
+        const kycFeeLabel = amt <= 500 ? '$2' : (amt <= 1200 ? '$2.50' : `0.45% ($${fmtUsd(kycBaseFee)})`);
         const nonKycFeeLabel = amt <= 500 ? '$2' : (amt <= 1200 ? '$3.50' : `0.5% ($${fmtUsd(nonKycBaseFee)})`);
 
         const kycNetBep = Math.max(0, +(amt - kycBaseFee).toFixed(2));
@@ -473,7 +473,7 @@ const INTENT_RULES = [
                 return 'Sell fee is a flat **₹100** with KYC or **₹250** without KYC (even on big amounts like 2000 USDT).';
             }
             if (buySide && !sellSide) {
-                return 'Buy fees: with KYC $2 ($50-$500), $2.50 ($501-$1,200), 0.5% ($1,201+); without KYC $2 ($50-$500), $3.50 ($501-$1,200), 0.5% ($1,201+). BEP20 has zero gas fee, while TRC20 adds live gas (confirmed by Admin in ticket).';
+                return 'Buy fees: with KYC $2 ($50-$500), $2.50 ($501-$1,200), 0.45% ($1,201+); without KYC $2 ($50-$500), $3.50 ($501-$1,200), 0.5% ($1,201+). BEP20 has zero gas fee, while TRC20 adds live gas (confirmed by Admin in ticket).';
             }
             return 'Sell fee is flat **₹100** (KYC) / **₹250** (Non-KYC). Buy fee starts at **$2** (BEP20 $0 gas, TRC20 + live gas) — check #looking-to-buy for full slabs.';
         },
