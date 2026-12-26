@@ -648,6 +648,40 @@ const INTENT_RULES = [
         render: (c) => `Go to #looking-to-buy, pick **Buy with KYC** or **Buy without KYC**, and enter your amount (min **${c.minQty} USDT**) — today you can pay via **${c.buyModeLabel}**. Once staff claims your ticket, you will get the full steps inside.`,
     },
 
+    // --- Banking Compliance, Source of Funds, Tax / TDS / ITR & Server Comparison ---
+    {
+        id: 'bank_compliance',
+        group: 'compliance',
+        topic: null,
+        allowMulti: false,
+        score: (c) => (/\b(source\s*of\s*fund|source\s*puche|bank\s*source|cash\s*deposit\s*(limit|threshold)|compliance|bank\s*notice|bank\s*inquiry|roz\s*\d+.*bank)\b/i.test(c.lower) ? 19 : 0),
+        render: () => 'Banking compliance and cash deposit limits vary by bank. Please consult your bank or a Chartered Accountant (CA) for exact rules.',
+    },
+    {
+        id: 'tax_tds_itr',
+        group: 'compliance',
+        topic: null,
+        allowMulti: false,
+        score: (c) => (/\b(tds|itr|income\s*tax|tax|gst|tax\s*doc|tax\s*documentation|30%)\b/i.test(c.lower) ? 19 : 0),
+        render: () => 'ICN does not deduct TDS — KYC vs Non-KYC only affects platform fees, and tax or ITR filing is the user\'s responsibility (please consult a qualified CA).',
+    },
+    {
+        id: 'payment_origin',
+        group: 'compliance',
+        topic: null,
+        allowMulti: false,
+        score: (c) => (/\b(third[\s-]*party\s*bank|business\s*account|originate|your\s*own\s*verified\s*bank|different\s*individuals)\b/i.test(c.lower) ? 18 : 0),
+        render: () => 'All ICN INR payments originate directly from our verified accounts with no unverified third-party sources. Consult a CA for official tax or banking documentation.',
+    },
+    {
+        id: 'why_icn',
+        group: 'meta',
+        topic: null,
+        allowMulti: false,
+        score: (c) => (!c.mentionsCdm && /\b(better|compare|vs\s*icn|icn\s*vs|other\s*server|why\s*icn|why\s*choose|professor\s*network|lph)\b/i.test(c.lower) && /\b(server|exchange|icn|lph|professor)\b/i.test(c.lower) ? 17 : 0),
+        render: () => 'ICN is a genuine, trusted exchange offering secured and smooth transactions completed within 15–20 minutes using 100% genuine funds inside private Auto-MM tickets.',
+    },
+
     // --- Proofs, Trust & Server Info ---
     {
         id: 'proofs_vouches',

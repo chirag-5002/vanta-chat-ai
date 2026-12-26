@@ -99,12 +99,12 @@ export function formatAiResponse(rawText, userId, channelMentions = {}) {
         .replace(/<think>[\s\S]*?<\/think>\s*/gi, '')
         .trim();
 
-    // Unwrap accidental inline code backticks around Discord channel links or #slugs
-    text = text.replace(/`((?:<#\d+>|#[a-z0-9-]+))`/gi, '$1');
+    // Unwrap accidental markdown wrappers or backticks around Discord channel links or #slugs
+    text = text.replace(/[`*_~]+((?:<#\d+>|#[a-z0-9-]+))[`*_~]+/gi, '$1');
     text = formatChannelLinks(text, channelMentions);
 
-    // Collapse redundant duplicate channel mentions like "<#123> (<#123>)" or "#slug (<#123>)"
-    text = text.replace(/(<#\d+>)\s*\(\s*\1\s*\)/g, '$1');
+    // Collapse redundant duplicate channel mentions like "<#123> ( <#123> )" or "<#123> <#123>"
+    text = text.replace(/(<#\d+>)[*_`~\s]*\([*_`~\s]*\1[*_`~\s]*\)/g, '$1');
     text = text.replace(/(<#\d+>)(?:\s*\1)+/g, '$1');
 
     // Normalize leading greeting so we never double-prefix `Hey <@userId>,`

@@ -305,10 +305,14 @@ export function formatLiveServerStatusBlock(d) {
         ].join('\n')
         : '';
 
+    const buyModeDetail = d.buyModeKey === 'upi'
+        ? 'UPI + CDM ONLY (Max 260 USDT/day UPI limit; Online Payment gateway is OFF today)'
+        : 'Online Payment + CDM ONLY (Direct UPI for buying is OFF today — NEVER mention UPI as a buy option)';
+
     return [
         '[LIVE_SERVER_STATUS]',
         `- Minimum Quantity: ${d.minQty} USDT`,
-        `- Active Buy Mode: ${d.buyModeLabel}`,
+        `- Active Buy Mode Today: ${buyModeDetail}`,
         `- Live Buy Price: ${d.buyPrice ? `₹${d.buyPrice}` : 'Check #usdt-price'}`,
         `- Live Sell Price: ${d.sellPrice ? `₹${d.sellPrice}` : 'Check #usdt-price'}`,
         `- Service Status: ${d.serviceStatus}`,
