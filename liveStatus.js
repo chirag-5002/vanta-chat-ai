@@ -114,7 +114,7 @@ export function extractPricesFromEmbed(embed) {
 }
 
 const CHANNEL_LOOKUP_ALIASES = {
-    'support': ['support'],
+    'support': ['support', 'support-ticket', 'support-tickets', 'support-desk', 'support-portal'],
     'looking-to-buy': ['looking-to-buy', 'buy-sell'],
     'looking-to-sell': ['looking-to-sell', 'buy-sell'],
     'report-a-user': ['report-a-user'],
@@ -137,6 +137,20 @@ function normalizeChannelName(name = '') {
         .trim();
 }
 
+const EXCLUDED_CHANNEL_LOOKUP_RE = /\b(log|logs|logging|archive|staff|mod|admin)\b/i;
+
+function isExcludedChannelLookup(key, clean) {
+    if (EXCLUDED_CHANNEL_LOOKUP_RE.test(clean)) return true;
+    // Never mistake an open per-user ticket channel (e.g. support-john, ticket-123) for the portal channel
+    if (key === 'support' && /^support-(?!(ticket|tickets|desk|portal|help|center|channel)\b)/i.test(clean)) {
+        return true;
+    }
+    if (/^(ticket|buy|sell|kyc)-[a-z0-9]/i.test(clean) && clean !== 'kyc-verification') {
+        return true;
+    }
+    return false;
+}
+
 export function resolveGuildChannelMentions(channelsCollection, overrides = {}) {
     const result = {};
     if (!channelsCollection) return result;
@@ -154,13 +168,23 @@ export function resolveGuildChannelMentions(channelsCollection, overrides = {}) 
             continue;
         }
 
+        const eligibleChannels = textChannels.filter((c) => !isExcludedChannelLookup(key, c.clean));
         let matched = null;
         for (const alias of aliases) {
-            matched =
-                textChannels.find((c) => c.clean === alias) ||
-                textChannels.find((c) => c.clean.startsWith(alias) && !/\b(log|logs|archive)\b/i.test(c.clean)) ||
-                textChannels.find((c) => c.clean.includes(alias) && !/\b(log|logs|archive)\b/i.test(c.clean));
+            matched = eligibleChannels.find((c) => c.clean === alias);
             if (matched) break;
+        }
+        if (!matched) {
+            for (const alias of aliases) {
+                matched = eligibleChannels.find((c) => c.clean.startsWith(alias));
+                if (matched) break;
+            }
+        }
+        if (!matched) {
+            for (const alias of aliases) {
+                matched = eligibleChannels.find((c) => c.clean.includes(alias));
+                if (matched) break;
+            }
         }
 
         if (matched) {

@@ -277,8 +277,31 @@ const INTENT_RULES = [
         group: 'wallet',
         topic: 'buy',
         allowMulti: true,
-        score: (c) => (/\b(broker|olymp|binomo|quotex|exness|octafx)\b/i.test(c.lower) ? 18 : 0),
+        score: (c) => {
+            if (
+                /\b(which|best|suggest|recommend|good|top|konsa|kaunsa|kon\s*sa)\b/i.test(c.lower) &&
+                /\bbroker\b/i.test(c.lower) &&
+                !/\b(send|deposit|withdraw|receive|transfer|directly|address)\b/i.test(c.lower)
+            ) {
+                return 0;
+            }
+            return /\b(broker|olymp|binomo|quotex|exness|octafx)\b/i.test(c.lower) ? 18 : 0;
+        },
         render: () => 'No, we only send USDT to your individual personal wallet address, not directly to a broker address, because brokers have strict payment time limits and delays can cause inconvenience.',
+    },
+    {
+        id: 'external_general_question',
+        group: 'support',
+        topic: null,
+        allowMulti: false,
+        score: (c) => {
+            const asksRecommendation = /\b(which|best|suggest|recommend|good|top|konsa|kaunsa|kon\s*sa)\b/i.test(c.lower);
+            if (asksRecommendation && /\b(broker|trading\s*app|trading\s*platform|wallet\s*app|dex|swap\s*app|pancakeswap|uniswap)\b/i.test(c.lower)) {
+                return 19;
+            }
+            return 0;
+        },
+        render: () => 'For questions like this outside server rules, you are advised to open a support ticket in #support so our staff can guide you.',
     },
     {
         id: 'personal_wallet',
@@ -539,8 +562,17 @@ const INTENT_RULES = [
         group: 'ticket',
         topic: null,
         allowMulti: true,
-        score: (c) => (/\b(opened\s*(a\s*)?ticket|ticket\s*open|no\s*reply|reply\s*nahi|respond|check\s*ticket|nobody\s*claimed|waiting|late|delay|reply\s*nhi)\b/i.test(c.lower) ? 14 : 0),
-        render: () => "Please don't panic or spam multiple messages in chat — tickets are handled in order and our staff will coordinate with you inside your ticket.",
+        score: (c) => {
+            if (/\b(how|kaise|where|kahan|kidhar|limit|ban)\b/i.test(c.lower)) return 0;
+            if (
+                /\b(opened\s*(a\s*)?ticket|created\s*(a\s*)?ticket|ticket\s*(opened|created|banayi|bnayi|bna\s*di|bana\s*di)|claim\s*(my\s*|this\s*|the\s*)?ticket|ticket\s*claim|meri\s*ticket|my\s*ticket|check\s*(my\s*)?ticket|ticket\s*check|no\s*(reply|response)|reply\s*(nahi|nhi)|nobody\s*claimed|respond\s*(to\s*)?(my\s*)?ticket|pending\s*ticket)\b/i.test(c.lower) ||
+                (/\bticket\b/i.test(c.lower) && /\b(claim|krlo|karlo|kardo|krdo|dekho|waiting|late|delay)\b/i.test(c.lower))
+            ) {
+                return 16;
+            }
+            return 0;
+        },
+        render: () => 'Once your ticket is created, please wait a little while as staff may be handling other tickets. If you still need help, please open a support ticket in #support.',
     },
     {
         id: 'completion_time',
@@ -934,7 +966,7 @@ export function generateFaqReply({
     // 4. Unmatched Question vs Casual Statement Fallback
     const looksLikeQuestion = /\?/.test(raw) || /\b(what|how|why|when|where|which|who|can\s+i|could|would|should|is\s+there|are\s+there|do\s+you|does|kya|kaise|kab|kahan|kitna|kitni|kaun|btao|batao)\b/i.test(lower);
     if (looksLikeQuestion) {
-        return reply("I don't have exact details on that — please open a ticket in #support so our staff can help you.", null, false);
+        return reply('For questions like this outside server rules, you are advised to open a support ticket in #support so our staff can guide you.', null, false);
     }
 
     return reply('Let me know if you need any help with buying or selling USDT, live rates, fees, or KYC!', null, false);
