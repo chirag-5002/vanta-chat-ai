@@ -821,10 +821,11 @@ export function checkStrictGuard({
     liveStatus = {},
     lastTopic = null,
 }) {
-    const reply = (text, nextTopic = null, matched = true) => ({
+    const reply = (text, nextTopic = null, matched = true, skipAi = false) => ({
         text: `Hey <@${userId}>, ${formatChannelLinks(text, liveStatus.channelMentions || {})}`,
         nextTopic,
         matched,
+        skipAi,
     });
 
     const raw = (promptText || '').trim();
@@ -887,10 +888,11 @@ export function generateFaqReply({
     liveStatus = {},
     lastTopic = null,
 }) {
-    const reply = (text, nextTopic = null, matched = true) => ({
+    const reply = (text, nextTopic = null, matched = true, skipAi = false) => ({
         text: `Hey <@${userId}>, ${formatChannelLinks(text, liveStatus.channelMentions || {})}`,
         nextTopic,
         matched,
+        skipAi,
     });
 
     const raw = (promptText || '').trim();
@@ -951,7 +953,7 @@ export function generateFaqReply({
             }
         }
 
-        return reply(combinedText, primaryTopic ?? lastTopic, true);
+        return reply(combinedText, primaryTopic ?? lastTopic, true, primary.rule.group === 'chat');
     }
 
     // 3. Emoji-only / Non-alphanumeric casual chat
@@ -959,7 +961,8 @@ export function generateFaqReply({
         return reply(
             'Let me know if you need any assistance with buying or selling USDT or our exchange services.',
             lastTopic,
-            false
+            false,
+            true
         );
     }
 

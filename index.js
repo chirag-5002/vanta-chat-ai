@@ -353,11 +353,11 @@ client.on('messageCreate', async (message) => {
         const quoteBlock = quoteCalc?.promptHint ? `\n${quoteCalc.promptHint}` : '';
         const formattedPrompt = `${liveBlock}${quoteBlock}\n${replyContext}[User: ${message.author.username} (ID: ${message.author.id})]: ${promptText}`;
 
-        // 1. Primary Full-Sentence AI via Groq (if GROQ_API_KEY is set and strict guardrails didn't intercept)
+        // 1. Primary Full-Sentence AI via Groq (skip on strict guardrails or trivial greetings/acks to preserve token budget)
         let aiHandled = false;
         let usedEngine = guardHit ? 'guard' : (faqResult.matched ? 'faq' : 'faq-fallback');
         let usedModel = null;
-        if (!guardHit && GROQ_API_KEY) {
+        if (!guardHit && !faqResult.skipAi && GROQ_API_KEY) {
             try {
                 await message.channel.sendTyping().catch(() => null);
                 const groqText = await generateGroqReply({
@@ -373,8 +373,8 @@ client.on('messageCreate', async (message) => {
                         { role: 'user', content: `[User: ${message.author.username} (ID: ${message.author.id})]: ${promptText}` },
                         { role: 'assistant', content: finalReplyText }
                     );
-                    if (session.groqHistory.length > 8) {
-                        session.groqHistory = session.groqHistory.slice(-8);
+                    if (session.groqHistory.length > 4) {
+                        session.groqHistory = session.groqHistory.slice(-4);
                     }
                     aiHandled = true;
                     usedEngine = 'groq';
