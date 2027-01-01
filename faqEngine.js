@@ -7,7 +7,7 @@
 export function formatChannelLinks(text, channelMentions = {}) {
     if (!text || !channelMentions) return text;
     return text.replace(
-        /#(looking-to-buy|looking-to-sell|usdt-price|kyc-verification|report-a-user|completed-transactions|transaction-snaps|feedback-comment|gws-vouches|transactions-certificate|p2p-rules|support|rules)\b/g,
+        /#(looking-to-buy|looking-to-sell|usdt-price|kyc-verification|report-a-user|completed-transactions|transaction-snaps|feedback-comment|gws-vouches|transactions-certificate|p2p-rules|usdt-p2p-announcements|announcements|announcement|support|rules)\b/g,
         (full, slug) => channelMentions[slug] || full
     );
 }
@@ -125,6 +125,11 @@ function analyzeSentence(raw, replyContextText, liveStatus, lastTopic) {
         buyModeLabel: liveStatus.buyModeLabel || 'Online Payment + CDM',
         buyPrice: liveStatus.buyPrice ?? null,
         sellPrice: liveStatus.sellPrice ?? null,
+        buyDisabled: Boolean(liveStatus.buyDisabled),
+        sellDisabled: Boolean(liveStatus.sellDisabled),
+        disabled: Boolean(liveStatus.disabled),
+        isNightPaused: Boolean(liveStatus.isNightPaused),
+        channelMentions: liveStatus.channelMentions || {},
         lastTopic,
         mentionedAmount: detectMentionedAmount(lower),
 
@@ -534,7 +539,30 @@ const INTENT_RULES = [
         },
     },
 
-    // --- Timings ---
+    // --- Timings & Service Reopen ---
+    {
+        id: 'service_reopen',
+        group: 'timings',
+        topic: null,
+        allowMulti: false,
+        score: (c) => {
+            if (
+                /\b(reopen|resume|re-?open|restart|start\s*again|back\s*online|khulega|khul\s*jayega|chalu\s*hoga|shuru\s*hoga|wapas\s*chalu)\b/i.test(c.lower) ||
+                (/\b(paused|offline|closed|band|unavailable|available\s*nahi|nhi\s*ho\s*rha|off\s*hai|bta\s*rha)\b/i.test(c.combinedLower) && /\b(when|kab|kb|kitne\s*baje|today|tomorrow|kal|aaj)\b/i.test(c.lower))
+            ) {
+                return 20;
+            }
+            return 0;
+        },
+        render: (c) => {
+            const p2pAnn = c.channelMentions?.['usdt-p2p-announcements'];
+            const genAnn = c.channelMentions?.['announcements'];
+            const annTarget = (p2pAnn && genAnn && p2pAnn !== genAnn)
+                ? '#usdt-p2p-announcements and #announcements'
+                : '#usdt-p2p-announcements';
+            return `Services will resume soon — please check ${annTarget} for updates.`;
+        },
+    },
     {
         id: 'timings',
         group: 'timings',
@@ -652,7 +680,21 @@ const INTENT_RULES = [
         topic: 'sell',
         allowMulti: false,
         score: (c) => (c.isSell && !c.mentionsFee && !c.mentionsRate && !c.mentionsMinMax ? 11 : (c.isSell ? 6 : 0)),
-        render: (c) => `Go to #looking-to-sell, pick **Sell with KYC** or **Sell without KYC**, and enter your amount (min **${c.minQty} USDT**), payout method (UPI/IMPS), network, and payout details.`,
+        render: (c) => {
+            const p2pAnn = c.channelMentions?.['usdt-p2p-announcements'];
+            const genAnn = c.channelMentions?.['announcements'];
+            const annTarget = (p2pAnn && genAnn && p2pAnn !== genAnn)
+                ? '#usdt-p2p-announcements and #announcements'
+                : '#usdt-p2p-announcements';
+            const steps = `Go to #looking-to-sell, pick **Sell with KYC** or **Sell without KYC**, and enter your amount (min **${c.minQty} USDT**), payout method (UPI/IMPS), network, and payout details.`;
+            if (c.sellDisabled || c.disabled) {
+                if (c.asksHow) {
+                    return `${steps} (Note: Selling is currently paused — check ${annTarget} for updates.)`;
+                }
+                return `Selling USDT is currently paused; please check back later or check ${annTarget} for updates.`;
+            }
+            return steps;
+        },
     },
 
     // --- Buy Family ---
@@ -677,7 +719,21 @@ const INTENT_RULES = [
             if (c.lastTopic === 'buy' && /\b(how|kaise|where|kahan)\b/i.test(c.lower)) return 10;
             return 0;
         },
-        render: (c) => `Go to #looking-to-buy, pick **Buy with KYC** or **Buy without KYC**, and enter your amount (min **${c.minQty} USDT**) — today you can pay via **${c.buyModeLabel}**. Once staff claims your ticket, you will get the full steps inside.`,
+        render: (c) => {
+            const p2pAnn = c.channelMentions?.['usdt-p2p-announcements'];
+            const genAnn = c.channelMentions?.['announcements'];
+            const annTarget = (p2pAnn && genAnn && p2pAnn !== genAnn)
+                ? '#usdt-p2p-announcements and #announcements'
+                : '#usdt-p2p-announcements';
+            const steps = `Go to #looking-to-buy, pick **Buy with KYC** or **Buy without KYC**, and enter your amount (min **${c.minQty} USDT**) — today you can pay via **${c.buyModeLabel}**. Once staff claims your ticket, you will get the full steps inside.`;
+            if (c.buyDisabled || c.disabled) {
+                if (c.asksHow) {
+                    return `${steps} (Note: Buying is currently paused — check ${annTarget} for updates.)`;
+                }
+                return `Buying USDT is currently paused; please check back later or check ${annTarget} for updates.`;
+            }
+            return steps;
+        },
     },
 
     // --- Banking Compliance, Source of Funds, Tax / TDS / ITR & Server Comparison ---
@@ -826,6 +882,8 @@ export function checkStrictGuard({
         nextTopic,
         matched,
         skipAi,
+        ruleId: 'guard',
+        ruleGroup: 'guard',
     });
 
     const raw = (promptText || '').trim();
@@ -888,11 +946,13 @@ export function generateFaqReply({
     liveStatus = {},
     lastTopic = null,
 }) {
-    const reply = (text, nextTopic = null, matched = true, skipAi = false) => ({
+    const reply = (text, nextTopic = null, matched = true, skipAi = false, ruleId = null, ruleGroup = null) => ({
         text: `Hey <@${userId}>, ${formatChannelLinks(text, liveStatus.channelMentions || {})}`,
         nextTopic,
         matched,
         skipAi,
+        ruleId,
+        ruleGroup,
     });
 
     const raw = (promptText || '').trim();
@@ -953,7 +1013,14 @@ export function generateFaqReply({
             }
         }
 
-        return reply(combinedText, primaryTopic ?? lastTopic, true, primary.rule.group === 'chat');
+        return reply(
+            combinedText,
+            primaryTopic ?? lastTopic,
+            true,
+            primary.rule.group === 'chat',
+            primary.rule.id,
+            primary.rule.group
+        );
     }
 
     // 3. Emoji-only / Non-alphanumeric casual chat
@@ -962,7 +1029,9 @@ export function generateFaqReply({
             'Let me know if you need any assistance with buying or selling USDT or our exchange services.',
             lastTopic,
             false,
-            true
+            true,
+            'emoji',
+            'chat'
         );
     }
 
@@ -973,4 +1042,48 @@ export function generateFaqReply({
     }
 
     return reply('Let me know if you need any help with buying or selling USDT, live rates, fees, or KYC!', null, false);
+}
+
+const REPEAT_QUESTION_WINDOW_MS = 10 * 60 * 1000;
+
+export function normalizeRepeatPrompt(text = '') {
+    return String(text || '')
+        .replace(/<@!?\d+>/g, ' ')
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+export function extractNumericTokens(normText = '') {
+    const matches = String(normText || '').match(/\d+(?:\.\d+)?/g);
+    return matches ? matches.join(',') : '';
+}
+
+/**
+ * Checks whether the same user is repeating an identical question or non-chat FAQ intent
+ * within the recent conversation window so the bot reminds them instead of repeating itself.
+ */
+export function detectRepeatedQuestion(recentQA = [], { promptText = '', faqResult = {}, now = Date.now() } = {}) {
+    if (!Array.isArray(recentQA) || recentQA.length === 0) return false;
+    if (faqResult?.ruleGroup === 'chat') return false;
+
+    const normPrompt = normalizeRepeatPrompt(promptText);
+    if (!normPrompt) return false;
+    const nums = extractNumericTokens(normPrompt);
+
+    for (const entry of recentQA) {
+        if (!entry || (now - entry.ts) > REPEAT_QUESTION_WINDOW_MS) continue;
+        if (entry.normPrompt === normPrompt) return true;
+        if (
+            faqResult?.matched &&
+            faqResult?.ruleId &&
+            faqResult.ruleGroup !== 'chat' &&
+            entry.ruleId === faqResult.ruleId &&
+            entry.nums === nums
+        ) {
+            return true;
+        }
+    }
+    return false;
 }

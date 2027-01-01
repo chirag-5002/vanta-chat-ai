@@ -115,6 +115,9 @@ export function extractPricesFromEmbed(embed) {
 
 const CHANNEL_LOOKUP_ALIASES = {
     'support': ['support', 'support-ticket', 'support-tickets', 'support-desk', 'support-portal'],
+    'usdt-p2p-announcements': ['usdt-p2p-announcements', 'p2p-announcements', 'announcements', 'announcement'],
+    'announcements': ['announcements', 'announcement', 'updates', 'news'],
+    'announcement': ['announcement', 'announcements', 'updates', 'news'],
     'looking-to-buy': ['looking-to-buy', 'buy-sell'],
     'looking-to-sell': ['looking-to-sell', 'buy-sell'],
     'report-a-user': ['report-a-user'],

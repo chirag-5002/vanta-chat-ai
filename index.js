@@ -15,7 +15,14 @@ import {
     getGuildAllowedChannels,
     setGuildAllowedChannel,
 } from './liveStatus.js';
-import { checkStrictGuard, computeQuoteCalculation, generateFaqReply } from './faqEngine.js';
+import {
+    checkStrictGuard,
+    computeQuoteCalculation,
+    detectRepeatedQuestion,
+    extractNumericTokens,
+    generateFaqReply,
+    normalizeRepeatPrompt,
+} from './faqEngine.js';
 import { DEFAULT_GROQ_MODEL, formatAiResponse, generateGroqReply, getActiveGroqModel, getAvailableGroqModels, resolveBestGroqModel } from './groqClient.js';
 import { fetchMonthVantaLogs, fetchRecentVantaLogs, formatLogsAsMarkdown, getCurrentIstYearMonth, logVantaQA } from './qaLogger.js';
 
@@ -133,6 +140,31 @@ function isPrivateTicketChannel(channelName = '') {
         lower.startsWith('sell-') ||
         lower.startsWith('kyc-') ||
         lower.startsWith('support-');
+}
+
+const STAFF_ROLE_NAME_RE = /\b(owner|founder|co-?founder|admin|administrator|mod|moderator|staff|management)\b/i;
+
+function isStaffMember(message) {
+    if (!message?.guild || !message?.member) return false;
+    if (message.guild.ownerId === message.author?.id) return true;
+    const adminIds = (process.env.ADMIN_USER_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (adminIds.includes(message.author?.id)) return true;
+    const modRoleIds = (process.env.MOD_ROLE_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (modRoleIds.length > 0 && message.member.roles?.cache?.some((r) => modRoleIds.includes(r.id))) {
+        return true;
+    }
+    const perms = message.member.permissions;
+    if (
+        perms?.has?.(PermissionFlagsBits.Administrator) ||
+        perms?.has?.(PermissionFlagsBits.ManageGuild) ||
+        perms?.has?.(PermissionFlagsBits.ModerateMembers) ||
+        perms?.has?.(PermissionFlagsBits.KickMembers) ||
+        perms?.has?.(PermissionFlagsBits.BanMembers) ||
+        perms?.has?.(PermissionFlagsBits.ManageMessages)
+    ) {
+        return true;
+    }
+    return Boolean(message.member.roles?.cache?.some((r) => STAFF_ROLE_NAME_RE.test(r.name || '')));
 }
 
 function isChannelAdmin(message) {
@@ -259,6 +291,11 @@ client.on('messageCreate', async (message) => {
         isReplyToBot = referencedMsg?.author?.id === client.user.id;
     }
 
+    // Do not auto-reply to Admins, Owners, or Mods chatting/replying to users unless they tag or reply to Vanta directly
+    if (isStaffMember(message) && !isMentioned && !isReplyToBot) {
+        return;
+    }
+
     const guildChannels = message.guild ? await getGuildAllowedChannels(message.guild.id) : [];
     const isInAllowedChannel = envAllowedChannels.has(message.channel.id) || guildChannels.includes(message.channel.id);
 
@@ -302,10 +339,11 @@ client.on('messageCreate', async (message) => {
         const sessionId = `${message.channel.id}:${message.author.id}`;
         let session = chatSessions.get(sessionId);
         if (!session || (now - session.lastActive > SESSION_TIMEOUT_MS)) {
-            session = { lastTopic: null, history: [], groqHistory: [], lastActive: now };
+            session = { lastTopic: null, history: [], groqHistory: [], recentQA: [], lastActive: now };
             chatSessions.set(sessionId, session);
         } else {
             session.lastActive = now;
+            if (!Array.isArray(session.recentQA)) session.recentQA = [];
         }
 
         const liveStatus = await getLiveServerStatusData(message.guild).catch(() => ({
@@ -345,6 +383,12 @@ client.on('messageCreate', async (message) => {
         userCooldowns.set(message.author.id, now);
         let finalReplyText = faqResult.text;
 
+        const isRepeated = detectRepeatedQuestion(session.recentQA, {
+            promptText,
+            faqResult,
+            now,
+        });
+
         const replyContext = referencedMsg?.content
             ? `[Replying to ${referencedMsg.author.username}: "${referencedMsg.content.slice(0, 300)}"]\n`
             : '';
@@ -353,11 +397,16 @@ client.on('messageCreate', async (message) => {
         const quoteBlock = quoteCalc?.promptHint ? `\n${quoteCalc.promptHint}` : '';
         const formattedPrompt = `${liveBlock}${quoteBlock}\n${replyContext}[User: ${message.author.username} (ID: ${message.author.id})]: ${promptText}`;
 
-        // 1. Primary Full-Sentence AI via Groq (skip on strict guardrails or trivial greetings/acks to preserve token budget)
+        // 1. Primary Full-Sentence AI via Groq (skip on repeats, strict guardrails, or trivial greetings/acks)
         let aiHandled = false;
-        let usedEngine = guardHit ? 'guard' : (faqResult.matched ? 'faq' : 'faq-fallback');
+        let usedEngine = isRepeated
+            ? 'repeat-guard'
+            : (guardHit ? 'guard' : (faqResult.matched ? 'faq' : 'faq-fallback'));
         let usedModel = null;
-        if (!guardHit && !faqResult.skipAi && GROQ_API_KEY) {
+
+        if (isRepeated) {
+            finalReplyText = `Hey <@${message.author.id}>, I already answered this in the conversation above — please check that reply instead of asking the same question again, and feel free to ask something else.`;
+        } else if (!guardHit && !faqResult.skipAi && GROQ_API_KEY) {
             try {
                 await message.channel.sendTyping().catch(() => null);
                 const groqText = await generateGroqReply({
@@ -390,7 +439,7 @@ client.on('messageCreate', async (message) => {
         }
 
         // 2. Optional Gemini fallback ONLY when local FAQ didn't match & Groq didn't handle it
-        if (!aiHandled && !faqResult.matched && geminiModel) {
+        if (!isRepeated && !aiHandled && !faqResult.matched && geminiModel) {
             try {
                 await message.channel.sendTyping().catch(() => null);
                 const chat = geminiModel.startChat({
@@ -414,6 +463,20 @@ client.on('messageCreate', async (message) => {
             session.lastTopic = faqResult.nextTopic;
         }
         session.lastActive = Date.now();
+        if (!isRepeated && faqResult.ruleGroup !== 'chat') {
+            const normPrompt = normalizeRepeatPrompt(promptText);
+            if (normPrompt) {
+                session.recentQA.push({
+                    normPrompt,
+                    nums: extractNumericTokens(normPrompt),
+                    ruleId: faqResult.ruleId || null,
+                    ts: session.lastActive,
+                });
+                if (session.recentQA.length > 10) {
+                    session.recentQA = session.recentQA.slice(-10);
+                }
+            }
+        }
 
         // Send directly into the channel tagging the user ("Hey @User, ...") without Discord reply-quote clutter
         const safeMentions = { parse: [], users: [message.author.id] };
